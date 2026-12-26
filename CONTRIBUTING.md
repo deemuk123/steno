@@ -27,7 +27,7 @@ language    = "en"
 "your verbose phrase" = "short"
 ```
 
-Test round-trip fidelity, publish as a GitHub repo named `steno-dict-<name>`, put the TOML at the root as `dict.toml`.
+Measure it with `python3 bench/tokens.py --pack your-pack.toml sample.txt`, publish it as a GitHub repo named `steno-dict-<name>`, and keep the file named `steno-dict-<name>.toml`.
 
 **To add to the core dictionary** (`dictionaries/core/universal.toml`): entries must be truly universal across all domains, safe around code/identifiers, and high-frequency. Open a PR with a brief explanation.
 

@@ -3,7 +3,7 @@
 An experiment in shortening text before it goes into an LLM, with exact restore.
 
 > [!IMPORTANT]
-> **Measured in real tokens, steno does not save anything yet.** On the benchmark in this repository it adds about 2% tokens, and shrinks bytes by 0 to 4%. What does work: `decompress` returns your original text byte for byte. The project is being rebuilt around a different approach. See [Measured results](#measured-results) and [What comes next](#what-comes-next).
+> **Measured in real tokens, steno does not save anything yet.** On the benchmark in this repository it adds 2 to 3% tokens, and shrinks bytes by 0 to 4% in total. What does work: `decompress` returns your original text byte for byte. A different approach is being tested. See [Measured results](#measured-results) and [What comes next](#what-comes-next).
 
 The crate and the command are called **`deemuk`**. The crate named `steno` on crates.io is an unrelated project.
 
@@ -58,7 +58,7 @@ python3 bench/tokens.py your-file.md   # your own text
 ## When not to use steno
 
 - **To save LLM tokens today.** It does not, as the table shows.
-- **To store or send files.** `gzip`, `zstd` or `xz` make text 60 to 80% smaller. steno makes it 0 to 4% smaller, handles UTF-8 text only, and has no checksum.
+- **To store or send files.** `gzip -9` makes each benchmark text 39 to 65% smaller (try `gzip -9 -c bench/corpus/chat.txt | wc -c`), and larger files shrink more. steno makes the set 0 to 4% smaller in total, handles UTF-8 text only, and has no checksum.
 - **For context you send again and again.** Your provider's prompt caching bills repeated input at a fraction of the normal price, with no change to the text.
 - **On text already in a conversation.** The MCP tools take text the model has already read, so they cannot reduce what it costs.
 
@@ -92,7 +92,9 @@ deemuk dict personal-add "your long phrase" "ylp"
 
 A pack is a TOML file with a `[meta]` block and an `[entries]` table of `"phrase" = "code"`. See [`docs/contributing-dictionaries.md`](docs/contributing-dictionaries.md).
 
-`deemuk learn <file>` records which phrases occur often in a file, and `deemuk suggest` lists candidates for your personal dictionary. Most of what it suggests today cannot be matched by the engine, so treat it as unfinished.
+`deemuk learn <file>` records which phrases occur often in a file, and `deemuk suggest` lists candidates for your personal dictionary. It counts phrases across punctuation and line breaks, so some suggestions can never match, and it can propose codes that are ordinary words, which makes other text longer. Treat it as unfinished.
+
+Packs and statistics live in your config folder. Set `STENO_CONFIG_DIR` to try packs in a separate folder without touching your own setup.
 
 ### MCP server
 
@@ -110,6 +112,8 @@ It offers `steno_compress`, `steno_decompress` and `steno_stats`, each taking `{
 
 ### As a library
 
+Add `deemuk` to `Cargo.toml`. The library is imported as `steno`.
+
 ```rust
 let codec = steno::build_codec();
 let packed = codec.compress("in order to test this").unwrap();
@@ -121,13 +125,13 @@ assert_eq!(codec.decompress(&packed.text).unwrap(), "in order to test this");
 - **Output can be larger than input**, in bytes and usually in tokens.
 - **Restoring needs the same dictionaries** that were installed when the text was compressed. Adding a pack or a personal entry changes the dictionary, and text compressed before that stops with a "Dictionary mismatch" error until the change is undone.
 - **No integrity check.** If compressed text is edited, `decompress` cannot tell.
-- **Text compressed by 1.x** has to be decompressed with 1.1.0. Newer versions stop with an error that says so.
+- **Text compressed by 1.x** has to be decompressed by the version that wrote it, with the dictionaries it had. For 1.1.0: `cargo install deemuk --version 1.1.0 --root ./steno-1.1`, which keeps it apart from this version. For 1.0.0: the v1.0.0 release binaries. 1.1.0 cannot read 1.0.0 output. Version 2 stops with an error on both.
 - **UTF-8 text only.** Binary files are refused.
-- **`dict add` takes a local file**, not a web address.
+- **`dict add` takes a local file** whose name ends in `.toml`, not a web address.
 
 ## What comes next
 
-A fixed list of English phrases cannot beat a tokenizer that already encodes those phrases cheaply. Early experiments point somewhere else: finding what repeats inside each input (long paths, repeated lines, long identifiers) and giving it a short name for that input only. Rough prototypes cut tokens by a quarter to two thirds on file listings, lock files and package tables, by under a tenth on source code, and not at all on prose. Whether a model reads such text as well as the original is not yet tested.
+A fixed list of English phrases cannot beat a tokenizer that already encodes those phrases cheaply. Early experiments point somewhere else: finding what repeats inside each input (long paths, repeated lines, long identifiers) and giving it a short name for that input only. Unpublished prototypes looked promising on repetitive inputs such as file listings and lock files, and showed nothing on prose. Those prototypes and their inputs are not in this repository yet, so treat this as a hypothesis, not a result. Whether a model reads such text as well as the original is not yet tested either.
 
 The plan:
 

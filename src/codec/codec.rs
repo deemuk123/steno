@@ -19,6 +19,26 @@ impl CompressedOutput {
         let saved = self.original_len as f64 - self.compressed_len as f64;
         (saved / self.original_len as f64 * 100.0) as f32
     }
+
+    /// Bytes saved. Negative when the output is larger than the input.
+    pub fn bytes_saved(&self) -> i64 {
+        let saved = self.original_len as i128 - self.compressed_len as i128;
+        saved.clamp(i64::MIN as i128, i64::MAX as i128) as i64
+    }
+
+    /// The saving as text for reports, for example `-25 bytes (-500.0%), counted
+    /// in bytes, not tokens`. An empty input has no percentage.
+    pub fn saved_text(&self) -> String {
+        if self.original_len == 0 {
+            format!("{} bytes, counted in bytes, not tokens", self.bytes_saved())
+        } else {
+            format!(
+                "{} bytes ({:.1}%), counted in bytes, not tokens",
+                self.bytes_saved(),
+                self.ratio()
+            )
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -49,7 +69,8 @@ impl std::fmt::Display for StenoError {
             StenoError::OldFormat => write!(
                 f,
                 "This text was compressed by version 1.x, which uses an older format. \
-                 Decompress it with version 1.1.0: cargo install deemuk --version 1.1.0"
+                 Decompress it with the 1.x version that wrote it (1.0.0 or 1.1.0) \
+                 and the dictionaries it had. See the README, Known limitations."
             ),
             StenoError::NotCompressed => write!(
                 f,
@@ -176,6 +197,19 @@ mod tests {
         let result = codec.compress("hello").unwrap();
         assert!(result.compressed_len > result.original_len);
         assert!(result.ratio() < 0.0, "growth must not be reported as 0%");
+    }
+
+    #[test]
+    fn test_saved_text_shows_growth_and_skips_the_percentage_for_empty_input() {
+        let codec = make_codec();
+        let grown = codec.compress("hello").unwrap();
+        assert!(grown.bytes_saved() < 0);
+        assert!(grown
+            .saved_text()
+            .starts_with(&format!("{} bytes (-", grown.bytes_saved())));
+        let empty = codec.compress("").unwrap();
+        assert!(empty.bytes_saved() < 0);
+        assert!(!empty.saved_text().contains('%'));
     }
 
     #[test]

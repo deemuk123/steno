@@ -26,9 +26,15 @@ pub fn load_from_dir(dir: &Path) -> DictionarySet {
         match std::fs::read_to_string(&path) {
             Ok(content) => match toml::from_str::<DictionaryFile>(&content) {
                 Ok(dict) => set.merge(dict),
-                Err(e) => eprintln!("steno: skipping {:?} — parse error: {}", path, e),
+                Err(e) => eprintln!(
+                    "warning: skipping dictionary {:?} — parse error: {}",
+                    path, e
+                ),
             },
-            Err(e) => eprintln!("steno: skipping {:?} — read error: {}", path, e),
+            Err(e) => eprintln!(
+                "warning: skipping dictionary {:?} — read error: {}",
+                path, e
+            ),
         }
     }
 

@@ -1,0 +1,3 @@
+# The benchmark texts must be byte-identical on every platform, or the
+# README table cannot be reproduced.
+bench/corpus/** text eol=lf

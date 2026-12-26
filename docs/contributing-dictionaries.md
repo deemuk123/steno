@@ -2,7 +2,7 @@
 
 Anyone can create and publish a steno dictionary pack. No permission needed.
 
-> **Before you invest time:** packs make text shorter in bytes, but measured in LLM tokens they have not saved anything so far (see the README's measured results). A short code is not automatically a cheap one: `fthrmr:` costs more tokens than "furthermore". Check your pack with `python3 bench/tokens.py your-sample.txt` before publishing numbers. The command is `deemuk`.
+> **Before you invest time:** packs make text shorter in bytes, but measured in LLM tokens the bundled packs made the benchmark more expensive overall, and only one of its nine files cheaper (see the README's measured results). A short code is not automatically a cheap one: `fthrmr:` costs more tokens than "furthermore". Check your pack with `python3 bench/tokens.py --pack your-pack.toml your-sample.txt` before publishing numbers. The command is `deemuk`.
 
 ---
 
@@ -32,18 +32,19 @@ echo "your verbose phrase" | deemuk compress
 echo "your verbose phrase" | deemuk compress | deemuk decompress
 ```
 
-The second command should reproduce the original text exactly. If it doesn't, there's a conflict in your entries.
+The last command always prints your original text. What can go wrong is that an entry is ignored: if the output of the second command still shows your phrase, check it against the entry rules below.
 
 ### 3. Publish to GitHub
 
 Create a repo named `steno-dict-<name>` (e.g. `steno-dict-code`, `steno-dict-medical`).
 
-Put your TOML file at the root as `dict.toml`.
+Keep the file named after the pack, `steno-dict-<name>.toml`. Packs are installed under their file name, and a second pack with the same file name is refused.
 
 ### 4. Users install it
 
 ```bash
-deemuk dict add ./dict.toml
+# after downloading the file
+deemuk dict add ./steno-dict-<name>.toml
 ```
 
 ---
@@ -55,10 +56,10 @@ These are guidelines, not rules. The community decides what's good.
 ### DO
 
 - **Make abbreviations readable by an LLM without a decoder.** `"machine learning"` → `"ML"` is good. `"machine learning"` → `"x7q"` is not.
-- **Count tokens, not letters.** Run `bench/tokens.py` on a sample with and without your pack.
-- **Prefer symbols and short words over cryptic codes.** `"therefore"` → `"∴"` is readable in context.
+- **Count tokens, not letters.** Run `python3 bench/tokens.py --pack your-pack.toml sample.txt` and compare its two tables.
+- **Prefer short common words over symbols and invented codes.** A common word is usually one token. A rare symbol such as `∴` is often two.
 - **Target truly verbose phrases.** The best entries are phrases you'd never write concisely yourself but that appear constantly in your domain.
-- **Test round-trip fidelity.** Every entry must compress and decompress back to the original exactly.
+- **Check that every entry is used.** Restoring is always exact, but an entry that breaks the rules below is silently ignored.
 - **Include the `[meta]` block** so users know what they're installing.
 
 ### AVOID

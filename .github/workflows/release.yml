@@ -45,7 +45,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
 
       - name: Package (Linux / macOS)
         if: runner.os != 'Windows'
@@ -109,5 +109,5 @@ jobs:
 
             **Or build from source:**
             ```bash
-            cargo install deemuk
+            cargo install --git https://github.com/deemuk123/steno --tag ${{ github.ref_name }}
             ```
