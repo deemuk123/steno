@@ -1,6 +1,6 @@
+use crate::codec::Codec;
 use crate::config::{dicts_dir, personal_dict_path};
 use crate::dictionary::{load_core, load_file, load_from_dir};
-use crate::codec::Codec;
 
 /// Build a Codec with core + all user-installed packs + personal dict.
 /// This is the standard way to get a Codec for CLI use.

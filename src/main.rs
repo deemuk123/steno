@@ -84,8 +84,9 @@ enum DictCommands {
 
 fn read_input(file: Option<std::path::PathBuf>) -> Result<String, String> {
     match file {
-        Some(path) => std::fs::read_to_string(&path)
-            .map_err(|e| format!("cannot read {:?}: {}", path, e)),
+        Some(path) => {
+            std::fs::read_to_string(&path).map_err(|e| format!("cannot read {:?}: {}", path, e))
+        }
         None => {
             let mut buf = String::new();
             io::stdin()
@@ -171,7 +172,8 @@ fn main() {
                 steno::dictionary::load_file(&path).unwrap_or_else(|e| die(e));
                 let dest_dir = steno::config::dicts_dir();
                 steno::config::ensure_dirs().unwrap_or_else(|e| die(e));
-                let dest = dest_dir.join(path.file_name().unwrap_or_else(|| die("invalid file name")));
+                let dest =
+                    dest_dir.join(path.file_name().unwrap_or_else(|| die("invalid file name")));
                 std::fs::copy(&path, &dest).unwrap_or_else(|e| die(e));
                 println!("Installed: {}", dest.display());
             }
@@ -199,7 +201,10 @@ fn main() {
                 } else {
                     let mut meta = toml::Table::new();
                     meta.insert("name".into(), toml::Value::String("personal".into()));
-                    meta.insert("description".into(), toml::Value::String("Personal custom entries".into()));
+                    meta.insert(
+                        "description".into(),
+                        toml::Value::String("Personal custom entries".into()),
+                    );
                     meta.insert("author".into(), toml::Value::String("user".into()));
                     meta.insert("version".into(), toml::Value::String("1.0.0".into()));
                     meta.insert("language".into(), toml::Value::String("en".into()));
@@ -238,7 +243,11 @@ fn main() {
                 println!("-----------------");
                 println!("Runs:      {}", stats.total_runs);
                 println!("Original:  {} bytes", stats.total_original_bytes);
-                println!("Saved:     {} bytes  ({:.1}%)", stats.bytes_saved(), stats.percent_saved());
+                println!(
+                    "Saved:     {} bytes  ({:.1}%)",
+                    stats.bytes_saved(),
+                    stats.percent_saved()
+                );
             }
         }
 
@@ -264,7 +273,9 @@ fn main() {
             let stats = steno::learn::UsageStats::load(&usage_path);
 
             if stats.total_phrases() == 0 {
-                println!("No usage data yet. Run `steno learn <file>` on your common prompts first.");
+                println!(
+                    "No usage data yet. Run `steno learn <file>` on your common prompts first."
+                );
                 return;
             }
 
@@ -315,7 +326,10 @@ fn main() {
                 } else {
                     let mut meta = toml::Table::new();
                     meta.insert("name".into(), toml::Value::String("personal".into()));
-                    meta.insert("description".into(), toml::Value::String("Personal custom entries".into()));
+                    meta.insert(
+                        "description".into(),
+                        toml::Value::String("Personal custom entries".into()),
+                    );
                     meta.insert("author".into(), toml::Value::String("user".into()));
                     meta.insert("version".into(), toml::Value::String("1.0.0".into()));
                     meta.insert("language".into(), toml::Value::String("en".into()));
@@ -340,7 +354,10 @@ fn main() {
                     existing_codes.insert(code.clone());
                     entries.insert(phrase.clone(), toml::Value::String(code.clone()));
                     if code != base_code {
-                        println!("Added: {:?} ({} uses) → {:?}  [renamed: {} → {}]", phrase, count, code, base_code, code);
+                        println!(
+                            "Added: {:?} ({} uses) → {:?}  [renamed: {} → {}]",
+                            phrase, count, code, base_code, code
+                        );
                     } else {
                         println!("Added: {:?} ({} uses) → {:?}", phrase, count, code);
                     }
@@ -350,7 +367,10 @@ fn main() {
                     .unwrap_or_else(|e| die(format!("cannot serialize personal.toml: {}", e)));
                 std::fs::write(&personal_path, content)
                     .unwrap_or_else(|e| die(format!("cannot write personal.toml: {}", e)));
-                println!("\n{} entries added. Review with: steno dict list", suggestions.len());
+                println!(
+                    "\n{} entries added. Review with: steno dict list",
+                    suggestions.len()
+                );
                 println!("Edit codes in: {}", personal_path.display());
             } else {
                 // Display-only mode
@@ -365,7 +385,10 @@ fn main() {
                     let code = steno::learn::suggest_code(phrase, &display_codes);
                     display_codes.insert(code.clone());
                     if code != base_code {
-                        println!("{:<40} {:>6}  {:<12}  [renamed: {} → {}]", phrase, count, code, base_code, code);
+                        println!(
+                            "{:<40} {:>6}  {:<12}  [renamed: {} → {}]",
+                            phrase, count, code, base_code, code
+                        );
                     } else {
                         println!("{:<40} {:>6}  {:<12}", phrase, count, code);
                     }

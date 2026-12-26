@@ -1,5 +1,5 @@
-use sha2::{Sha256, Digest};
 use crate::dictionary::DictionarySet;
+use sha2::{Digest, Sha256};
 
 pub const HEADER_PREFIX: &str = "[steno:v2:dict=";
 const OLD_HEADER_PREFIX: &str = "[steno:v1:dict=";
@@ -84,6 +84,9 @@ mod tests {
     fn test_already_compressed_detection() {
         let dict = load_core();
         let compressed = add_header("text", &dict);
-        assert!(parse_header(&compressed).is_some(), "should detect already-compressed text");
+        assert!(
+            parse_header(&compressed).is_some(),
+            "should detect already-compressed text"
+        );
     }
 }

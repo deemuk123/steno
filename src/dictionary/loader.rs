@@ -1,5 +1,5 @@
-use std::path::Path;
 use super::types::{DictionaryFile, DictionarySet};
+use std::path::Path;
 
 /// Load all .toml dictionary packs from a directory into a DictionarySet.
 /// Files that fail to parse are skipped with a warning (fail-safe).
@@ -37,10 +37,10 @@ pub fn load_from_dir(dir: &Path) -> DictionarySet {
 
 /// Load a single dictionary file into a DictionarySet.
 pub fn load_file(path: &Path) -> Result<DictionarySet, String> {
-    let content = std::fs::read_to_string(path)
-        .map_err(|e| format!("cannot read {:?}: {}", path, e))?;
-    let dict_file: DictionaryFile = toml::from_str(&content)
-        .map_err(|e| format!("cannot parse {:?}: {}", path, e))?;
+    let content =
+        std::fs::read_to_string(path).map_err(|e| format!("cannot read {:?}: {}", path, e))?;
+    let dict_file: DictionaryFile =
+        toml::from_str(&content).map_err(|e| format!("cannot parse {:?}: {}", path, e))?;
     let mut set = DictionarySet::new();
     set.merge(dict_file);
     Ok(set)
@@ -70,7 +70,10 @@ mod tests {
     fn test_load_from_dir_with_valid_pack() {
         let tmp = std::env::temp_dir().join("steno_test_valid");
         std::fs::create_dir_all(&tmp).unwrap();
-        write_temp_dict(&tmp, "test.toml", r#"
+        write_temp_dict(
+            &tmp,
+            "test.toml",
+            r#"
 [meta]
 name = "test"
 description = "test"
@@ -80,7 +83,8 @@ language = "en"
 
 [entries]
 "hello world" = "hw"
-"#);
+"#,
+        );
         let set = load_from_dir(&tmp);
         assert_eq!(set.compress_lookup("hello world"), Some("hw"));
         std::fs::remove_dir_all(&tmp).unwrap();

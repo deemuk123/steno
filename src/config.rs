@@ -49,7 +49,10 @@ mod tests {
     fn test_dicts_dir_is_under_config() {
         let dicts = dicts_dir();
         let config = config_dir();
-        assert!(dicts.starts_with(&config), "dicts dir must be under config dir");
+        assert!(
+            dicts.starts_with(&config),
+            "dicts dir must be under config dir"
+        );
     }
 
     #[test]

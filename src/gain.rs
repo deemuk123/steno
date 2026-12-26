@@ -32,7 +32,8 @@ impl GainStats {
 
     /// Bytes saved so far.
     pub fn bytes_saved(&self) -> u64 {
-        self.total_original_bytes.saturating_sub(self.total_compressed_bytes)
+        self.total_original_bytes
+            .saturating_sub(self.total_compressed_bytes)
     }
 
     /// Percentage saved (0.0–100.0), or 0.0 if nothing has been compressed yet.
