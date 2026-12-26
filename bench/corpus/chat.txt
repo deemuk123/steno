@@ -1,0 +1,36 @@
+[10:02] maya: hey, are you around? the staging deploy is stuck again
+[10:02] leo: yeah whats up
+[10:03] maya: pipeline says "waiting for approval" but I already approved it like 10 min ago
+[10:03] leo: hm. which pipeline, api or web?
+[10:03] maya: api. build 4412
+[10:04] leo: ok looking
+[10:06] leo: so the approval went through but the runner that picked up the job died. it's showing as waiting because the status never got updated
+[10:06] maya: ugh. can you just retry it?
+[10:07] leo: I can but it'll rebuild from scratch, takes about 12 min
+[10:07] maya: thats fine, I need it on staging before the 11 demo though
+[10:07] leo: should be ok. kicking it off now
+[10:08] maya: thanks!! btw did you see the thing about the flaky login test
+[10:08] leo: the one that fails on fridays? lol
+[10:09] maya: no the other one. test_session_refresh. failed 3 times yesterday
+[10:09] leo: oh. no I haven't looked. is it a timeout?
+[10:10] maya: I think so, it waits 2s for the token refresh and sometimes the mock server is slow to start
+[10:10] leo: we could bump it to 5s but that just hides it
+[10:11] maya: yeah I'd rather wait for the mock to be ready. there's a health endpoint on it right?
+[10:11] leo: there is, /ready
+[10:12] maya: ok I'll put up a PR after the demo
+[10:12] leo: cool. tag me and I'll review
+[10:19] leo: build is at the test stage, 3 min left probably
+[10:19] maya: nice
+[10:23] leo: deployed. staging is on 4413 now
+[10:23] maya: you're the best. checking
+[10:25] maya: hmm the new endpoint returns 500
+[10:25] leo: what's the error
+[10:26] maya: "relation user_preferences does not exist"
+[10:26] leo: migration didn't run. did you add it to the deploy manifest?
+[10:27] maya: ...no. I thought migrations ran automatically
+[10:27] leo: only on prod, staging you have to list them. it's dumb I know
+[10:28] maya: ok can you run it manually? I'll fix the manifest after
+[10:29] leo: running
+[10:30] leo: done, try again
+[10:31] maya: works!! ok I owe you a coffee
+[10:31] leo: two coffees. good luck with the demo
