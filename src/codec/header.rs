@@ -47,9 +47,9 @@ pub fn is_old_format(text: &str) -> bool {
 /// Strip the header from compressed text, returning the body.
 pub fn strip_header(text: &str) -> &str {
     if parse_header(text).is_some() {
-        // Skip first line + newline
-        let newline_pos = text.find('\n').unwrap_or(text.len());
-        &text[newline_pos.saturating_add(1)..]
+        // Everything after the first line. A header with nothing after it
+        // (not even a newline) has an empty body.
+        text.split_once('\n').map_or("", |(_, body)| body)
     } else {
         text
     }
@@ -67,6 +67,15 @@ mod tests {
         let with_header = add_header(text, &dict);
         assert!(parse_header(&with_header).is_some());
         assert_eq!(strip_header(&with_header), text);
+    }
+
+    #[test]
+    fn test_header_with_nothing_after_it() {
+        let dict = load_core();
+        let header_only = add_header("", &dict);
+        assert_eq!(strip_header(&header_only), "");
+        // The same header without its trailing newline used to panic.
+        assert_eq!(strip_header(header_only.trim_end()), "");
     }
 
     #[test]

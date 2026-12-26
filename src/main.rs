@@ -1,12 +1,20 @@
 use clap::{Parser, Subcommand};
 use std::collections::HashSet;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use steno::build_codec;
+
+/// The name this program is installed under. Used in every message that tells
+/// the user what to type.
+const BIN: &str = env!("CARGO_BIN_NAME");
 
 #[derive(Parser)]
 #[command(
-    name = "steno",
-    about = "Compress anything going into your LLM. Less tokens, same meaning.",
+    name = env!("CARGO_BIN_NAME"),
+    about = "Shorten text with a phrase dictionary and restore it exactly (experimental)",
+    long_about = "Shorten text with a phrase dictionary and restore it exactly.\n\n\
+        Experimental. On ordinary text the output is about the same size as the input, \
+        and measured in LLM tokens it does not save anything yet. See the README for \
+        measured results.",
     version
 )]
 struct Cli {
@@ -26,7 +34,7 @@ enum Commands {
         /// Input file (omit to read from stdin)
         file: Option<std::path::PathBuf>,
     },
-    /// Show compression stats without compressing
+    /// Show what compressing would do, in bytes, without printing the result
     Stats {
         /// Input file (omit to read from stdin)
         file: Option<std::path::PathBuf>,
@@ -36,7 +44,7 @@ enum Commands {
         #[command(subcommand)]
         action: DictCommands,
     },
-    /// Show cumulative compression savings
+    /// Show the running total of bytes saved or added by `compress`
     Gain,
     /// Analyze text and record phrase frequencies for dictionary suggestions
     Learn {
@@ -55,7 +63,7 @@ enum Commands {
         #[arg(long)]
         add: bool,
     },
-    /// Start the MCP server (Phase 3)
+    /// Start the MCP server on stdin/stdout
     Serve,
 }
 
@@ -70,7 +78,7 @@ enum DictCommands {
     },
     /// Remove an installed dictionary pack by name
     Remove {
-        /// Pack name (as in the [meta] name field)
+        /// Pack file name as shown by `dict list`, with or without `.toml`
         name: String,
     },
     /// Add a single entry to your personal dictionary
@@ -98,8 +106,28 @@ fn read_input(file: Option<std::path::PathBuf>) -> Result<String, String> {
 }
 
 fn die(msg: impl std::fmt::Display) -> ! {
-    eprintln!("steno: {}", msg);
+    eprintln!("{}: {}", BIN, msg);
     std::process::exit(1);
+}
+
+/// Write the result to stdout. A reader that stops early (`| head`) is not an
+/// error, so a closed pipe ends the program quietly.
+fn write_out(text: &str) {
+    let mut out = io::stdout().lock();
+    if let Err(e) = out.write_all(text.as_bytes()).and_then(|_| out.flush()) {
+        if e.kind() == io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+        die(format!("cannot write output: {}", e));
+    }
+}
+
+/// A pack name is a plain file name: it may not point outside the packs folder.
+fn pack_file_name(name: &str) -> Option<String> {
+    let stem = name.strip_suffix(".toml").unwrap_or(name);
+    let plain =
+        !stem.is_empty() && stem != "." && stem != ".." && !stem.contains(['/', '\\', ':', '\0']);
+    plain.then(|| format!("{}.toml", stem))
 }
 
 fn main() {
@@ -116,7 +144,7 @@ fn main() {
                     steno::config::ensure_dirs().ok();
                     let mut stats = steno::gain::GainStats::load(&gain_path);
                     stats.record(out.original_len, out.compressed_len, &gain_path);
-                    print!("{}", out.text);
+                    write_out(&out.text);
                 }
                 Err(e) => die(e),
             }
@@ -126,7 +154,7 @@ fn main() {
             let input = read_input(file).unwrap_or_else(|e| die(e));
             let codec = build_codec();
             match codec.decompress(&input) {
-                Ok(out) => print!("{}", out),
+                Ok(out) => write_out(&out),
                 Err(e) => die(e),
             }
         }
@@ -136,13 +164,16 @@ fn main() {
             let codec = build_codec();
             match codec.compress(&input) {
                 Ok(out) => {
-                    eprintln!("Original:   {} bytes", out.original_len);
-                    eprintln!("Compressed: {} bytes", out.compressed_len);
-                    eprintln!("Saved:      {:.1}%", out.ratio());
+                    println!("Original:   {} bytes", out.original_len);
+                    println!("Compressed: {} bytes", out.compressed_len);
+                    println!("Saved:      {:.1}% (bytes, not tokens)", out.ratio());
+                    if out.compressed_len >= out.original_len {
+                        println!("Compressing this text does not make it smaller.");
+                    }
                 }
                 Err(steno::codec::StenoError::AlreadyCompressed) => {
-                    eprintln!("This text is already steno-compressed.");
-                    eprintln!("Run `steno decompress` first to see original stats.");
+                    println!("This text is already steno-compressed.");
+                    println!("Run `{} decompress` first to see original stats.", BIN);
                 }
                 Err(e) => die(e),
             }
@@ -180,9 +211,14 @@ fn main() {
 
             DictCommands::Remove { name } => {
                 let dir = steno::config::dicts_dir();
-                let target = dir.join(format!("{}.toml", name));
-                if !target.exists() {
-                    die(format!("pack not found: {}", name));
+                let file_name = pack_file_name(&name)
+                    .unwrap_or_else(|| die(format!("not a pack name: {:?}", name)));
+                let target = dir.join(file_name);
+                if !target.is_file() {
+                    die(format!(
+                        "pack not found: {} (see `{} dict list`)",
+                        name, BIN
+                    ));
                 }
                 std::fs::remove_file(&target).unwrap_or_else(|e| die(e));
                 println!("Removed: {}", name);
@@ -237,17 +273,24 @@ fn main() {
             let path = steno::config::gain_path();
             let stats = steno::gain::GainStats::load(&path);
             if stats.total_runs == 0 {
-                println!("No compression runs recorded yet. Run `steno compress` first.");
-            } else {
-                println!("Steno gain report");
-                println!("-----------------");
-                println!("Runs:      {}", stats.total_runs);
-                println!("Original:  {} bytes", stats.total_original_bytes);
                 println!(
-                    "Saved:     {} bytes  ({:.1}%)",
+                    "No compression runs recorded yet. Run `{} compress` first.",
+                    BIN
+                );
+            } else {
+                println!("Steno gain report (bytes, not tokens)");
+                println!("-------------------------------------");
+                println!("Runs:       {}", stats.total_runs);
+                println!("Original:   {} bytes", stats.total_original_bytes);
+                println!("Compressed: {} bytes", stats.total_compressed_bytes);
+                println!(
+                    "Saved:      {} bytes  ({:.1}%)",
                     stats.bytes_saved(),
                     stats.percent_saved()
                 );
+                if stats.bytes_saved() < 0 {
+                    println!("Overall, compressing has made your text larger.");
+                }
             }
         }
 
@@ -265,7 +308,10 @@ fn main() {
             let new_phrases = after.saturating_sub(before);
             eprintln!("Learned from {} chars of text.", input.len());
             eprintln!("Tracked phrases: {} total (+{} new)", after, new_phrases);
-            eprintln!("Run `steno suggest` to see top candidates for your dictionary.");
+            eprintln!(
+                "Run `{} suggest` to see top candidates for your dictionary.",
+                BIN
+            );
         }
 
         Commands::Suggest { top, min, add } => {
@@ -274,7 +320,8 @@ fn main() {
 
             if stats.total_phrases() == 0 {
                 println!(
-                    "No usage data yet. Run `steno learn <file>` on your common prompts first."
+                    "No usage data yet. Run `{} learn <file>` on your common prompts first.",
+                    BIN
                 );
                 return;
             }
@@ -311,7 +358,7 @@ fn main() {
 
             if suggestions.is_empty() {
                 println!("No phrases qualify yet (need {} occurrences minimum).", min);
-                println!("Run `steno learn` on more text, or lower --min.");
+                println!("Run `{} learn` on more text, or lower --min.", BIN);
                 return;
             }
 
@@ -367,11 +414,8 @@ fn main() {
                     .unwrap_or_else(|e| die(format!("cannot serialize personal.toml: {}", e)));
                 std::fs::write(&personal_path, content)
                     .unwrap_or_else(|e| die(format!("cannot write personal.toml: {}", e)));
-                println!(
-                    "\n{} entries added. Review with: steno dict list",
-                    suggestions.len()
-                );
-                println!("Edit codes in: {}", personal_path.display());
+                println!("\n{} entries added.", suggestions.len());
+                println!("Review and edit them in: {}", personal_path.display());
             } else {
                 // Display-only mode
                 println!("{:<40} {:>6}  {:<12}", "Phrase", "Uses", "Proposed code");
@@ -393,8 +437,8 @@ fn main() {
                         println!("{:<40} {:>6}  {:<12}", phrase, count, code);
                     }
                 }
-                println!("\nTo add all: steno suggest --add");
-                println!("To add one: steno dict personal-add \"phrase\" \"code\"");
+                println!("\nTo add all: {} suggest --add", BIN);
+                println!("To add one: {} dict personal-add \"phrase\" \"code\"", BIN);
             }
         }
 
