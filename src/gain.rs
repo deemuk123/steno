@@ -30,13 +30,14 @@ impl GainStats {
         }
     }
 
-    /// Bytes saved so far.
-    pub fn bytes_saved(&self) -> u64 {
-        self.total_original_bytes
-            .saturating_sub(self.total_compressed_bytes)
+    /// Bytes saved so far. Negative when the outputs were larger than the inputs.
+    pub fn bytes_saved(&self) -> i64 {
+        let saved = self.total_original_bytes as i128 - self.total_compressed_bytes as i128;
+        saved.clamp(i64::MIN as i128, i64::MAX as i128) as i64
     }
 
-    /// Percentage saved (0.0–100.0), or 0.0 if nothing has been compressed yet.
+    /// Percentage of bytes saved, or 0.0 if nothing has been compressed yet.
+    /// Negative when the outputs were larger than the inputs.
     pub fn percent_saved(&self) -> f64 {
         if self.total_original_bytes == 0 {
             return 0.0;
@@ -79,6 +80,16 @@ mod tests {
         assert_eq!(reloaded.bytes_saved(), 70);
         assert!((reloaded.percent_saved() - 23.333).abs() < 0.01);
 
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_growth_is_reported_as_negative() {
+        let path = tmp_path();
+        let mut stats = GainStats::load(&path);
+        stats.record(100, 120, &path);
+        assert_eq!(stats.bytes_saved(), -20);
+        assert!((stats.percent_saved() + 20.0).abs() < 0.01);
         let _ = std::fs::remove_file(&path);
     }
 

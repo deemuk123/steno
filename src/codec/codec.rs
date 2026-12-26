@@ -10,13 +10,14 @@ pub struct CompressedOutput {
 }
 
 impl CompressedOutput {
-    /// Token savings as a percentage (approximate: 1 token ≈ 4 chars)
+    /// Bytes saved as a percentage of the original. Negative when the output
+    /// is larger than the input. This counts bytes, not LLM tokens.
     pub fn ratio(&self) -> f32 {
         if self.original_len == 0 {
             return 0.0;
         }
-        let saved = self.original_len.saturating_sub(self.compressed_len);
-        (saved as f32 / self.original_len as f32) * 100.0
+        let saved = self.original_len as f64 - self.compressed_len as f64;
+        (saved / self.original_len as f64 * 100.0) as f32
     }
 }
 
@@ -29,6 +30,8 @@ pub enum StenoError {
     AlreadyCompressed,
     /// Compressed by version 1.x, whose format cannot be restored exactly.
     OldFormat,
+    /// The text has no steno header, so there is nothing to decompress.
+    NotCompressed,
 }
 
 impl std::fmt::Display for StenoError {
@@ -47,6 +50,11 @@ impl std::fmt::Display for StenoError {
                 f,
                 "This text was compressed by version 1.x, which uses an older format. \
                  Decompress it with version 1.1.0: cargo install deemuk --version 1.1.0"
+            ),
+            StenoError::NotCompressed => write!(
+                f,
+                "No steno header found. This text was not compressed by steno, \
+                 or its first line was changed."
             ),
         }
     }
@@ -96,10 +104,7 @@ impl Codec {
         if is_old_format(text) {
             return Err(StenoError::OldFormat);
         }
-        let stored_hash = parse_header(text).ok_or_else(|| StenoError::DictionaryMismatch {
-            expected: "unknown".into(),
-            got: "no header found — text may not be steno-compressed".into(),
-        })?;
+        let stored_hash = parse_header(text).ok_or(StenoError::NotCompressed)?;
 
         // Verify hash matches current dict state
         let combined = self.combined_dict();
@@ -162,6 +167,33 @@ mod tests {
         let text = "in order to understand this concept, for example, it is important to note that the following applies.";
         let result = codec.compress(text).unwrap();
         assert!(result.ratio() > 0.0, "ratio should be positive");
+    }
+
+    #[test]
+    fn test_ratio_is_negative_when_output_grows() {
+        let codec = make_codec();
+        // Nothing to shorten, so the header makes the output longer.
+        let result = codec.compress("hello").unwrap();
+        assert!(result.compressed_len > result.original_len);
+        assert!(result.ratio() < 0.0, "growth must not be reported as 0%");
+    }
+
+    #[test]
+    fn test_empty_text_roundtrip_with_and_without_trailing_newline() {
+        let codec = make_codec();
+        let compressed = codec.compress("").unwrap();
+        assert_eq!(codec.decompress(&compressed.text).unwrap(), "");
+        // A header whose trailing newline was trimmed used to crash.
+        assert_eq!(codec.decompress(compressed.text.trim_end()).unwrap(), "");
+    }
+
+    #[test]
+    fn test_text_without_header_is_not_compressed() {
+        let codec = make_codec();
+        assert!(matches!(
+            codec.decompress("plain text"),
+            Err(StenoError::NotCompressed)
+        ));
     }
 
     #[test]
