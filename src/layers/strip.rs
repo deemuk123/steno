@@ -1,4 +1,4 @@
-/// Layer 1: Remove structural noise from text before substitution.
+/// Remove structural noise from text. This cannot be undone, so `Codec` does not use it.
 /// Targets: redundant blank lines, trailing whitespace, markdown decoration noise.
 /// Does NOT remove meaningful markdown (headers, bullets stay — they carry structure).
 pub fn strip(text: &str) -> String {

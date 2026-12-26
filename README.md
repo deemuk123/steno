@@ -2,8 +2,8 @@
 
 > An experimental tool that shortens text before it goes into your LLM.
 
-> [!WARNING]
-> **Experimental. Do not rely on it to restore your original text.** `decompress` does not return an exact copy: it loses capital letters and some whitespace, and with domain packs installed it can corrupt words. Keep your originals. See [Known limitations](#known-limitations).
+> [!NOTE]
+> **Restoring is exact from v2.0.0.** `decompress` returns your original text byte for byte. Version 1.x could change it, so don't rely on 1.x to restore anything. Savings are small on ordinary text: see [Measured results](#measured-results).
 
 ---
 
@@ -28,21 +28,15 @@ RTK solves this for command output. Nothing solves it for everything else.
 
 ## How It Works
 
-steno applies three compression layers in sequence:
-
 ```
 Input text
     ↓
-[Layer 1] Structural stripping    — remove trailing spaces and repeated blank lines
-    ↓
-[Layer 2] Pattern substitution    — common LLM phrases → short codes (universal dictionary)
-    ↓
-[Layer 3] Domain abbreviation     — domain-specific terms → personalized/community abbreviations
+Phrase substitution    — phrases from the core dictionary and your packs → short codes
     ↓
 Compressed output → LLM context window
 ```
 
-Decompression is approximate today. See [Known limitations](#known-limitations).
+Two marks make this reversible. `^` before a code means the phrase started with a capital letter. `~` before a word means it already looked like a code in your text, so it is left alone when restoring.
 
 ---
 
@@ -154,7 +148,7 @@ Add to your MCP config file:
 | Tool | Description |
 |------|-------------|
 | `steno_compress` | Compress text to reduce token usage |
-| `steno_decompress` | Expand compressed text (approximate, see Known limitations) |
+| `steno_decompress` | Restore compressed text to the exact original |
 | `steno_stats` | Show savings % without modifying text |
 
 All three tools accept `{ "text": "..." }` as input.
@@ -169,6 +163,9 @@ All three tools accept `{ "text": "..." }` as input.
 # The crate and command are called deemuk.
 # The crate named "steno" on crates.io is an unrelated project.
 cargo install deemuk
+
+# Latest source, if v2.0.0 is not on crates.io yet:
+cargo install --git https://github.com/deemuk123/steno
 
 # Prebuilt v1.0.0 binaries for Linux, macOS and Windows (older; the command in these is `steno`)
 # https://github.com/deemuk123/steno/releases/tag/v1.0.0
@@ -243,14 +240,14 @@ The more you `learn`, the better `suggest` gets. Personal dictionary entries sta
 
 ## Measured results
 
-Measured in December 2026 on v1.1.0 with only the core dictionary. Sizes are bytes, not tokens, and include the 25-byte header.
+Measured in December 2026 on v2.0.0 with only the core dictionary. Sizes are bytes, not tokens, and include the 25-byte header.
 
 | Input | Before | After | Change |
 |---|---|---|---|
-| Paragraph written to be full of filler phrases | 527 | 420 | 20% smaller |
-| This project's design document | 6,695 | 6,719 | slightly larger |
-| This project's `src/main.rs` | 16,461 | 16,485 | slightly larger |
-| Three-line prose sample | 197 | 213 | 8% larger |
+| Paragraph written to be full of filler phrases | 527 | 426 | 19% smaller |
+| This project's design document | 6,695 | 6,729 | slightly larger |
+| This project's `src/main.rs` | 16,461 | 16,491 | slightly larger |
+| Three-line prose sample | 197 | 214 | 9% larger |
 
 Savings depend on how many dictionary phrases the text contains. Ordinary documents and code may not shrink at all.
 
@@ -258,18 +255,16 @@ Savings depend on how many dictionary phrases the text contains. Ordinary docume
 
 ## Known limitations
 
-- **Decompression is not exact.** Matching ignores case, so "It is important" comes back as "it is important". Trailing spaces and repeated blank lines are removed for good.
-- **Domain packs can corrupt text on decompress.** Codes are expanded even inside other words. With all three packs installed, "The Total" comes back as "temperaturehe temperatureotal".
-- **Symbols already in your text get expanded.** A literal `→` comes back as "in order to".
 - **Short or ordinary text can grow**, because of the header.
 - **Decompression needs the same dictionaries** that were installed when the text was compressed. Otherwise it stops with an error.
+- **Text compressed by 1.x** has to be decompressed with 1.x. Newer versions stop with an error that says so.
 - **`dict add` takes a local file only**, not a GitHub address.
 
 ---
 
 ## Status
 
-> **v1.1.0, experimental.** The CLI, MCP server, dictionary packs, `deemuk learn` and `deemuk gain` all run. Exact decompression does not work yet.
+> **v2.0.0.** The CLI, MCP server, dictionary packs, `deemuk learn` and `deemuk gain` all run, and decompression is exact.
 
 ### Previous milestones
 > Phase 3 complete — MCP server with steno_compress, steno_decompress, steno_stats; works with Claude Code, Cursor, Windsurf.
@@ -300,9 +295,9 @@ steno/
     main.rs              ← CLI entry point
     lib.rs               ← public library API (the crate)
     layers/
-      strip.rs           ← Layer 1: structural stripping
-      substitute.rs      ← Layer 2: pattern substitution
-      abbreviate.rs      ← Layer 3: domain abbreviation
+      strip.rs           ← whitespace cleanup (not used by compress)
+      substitute.rs      ← reversible phrase substitution
+      abbreviate.rs      ← alias of substitute, for domain packs
     dictionary/
       core.rs            ← bundled universal dictionary (compiled in)
       loader.rs          ← loads community packs + user extensions
@@ -365,7 +360,7 @@ That's it. No approval needed. The community discovers quality packs organically
 - Each abbreviation should be readable by an LLM without a decoder
 - Prefer symbols and short words over cryptic codes
 - Include the `[meta]` block so users know what they're installing
-- Test round-trip fidelity before publishing
+- Give each phrase its own code. Codes that contain spaces, start with `^` or `~`, or are not shorter than the phrase are ignored
 
 ### Contributing to the Core Dictionary
 The universal core dictionary (`dictionaries/core/universal.toml`) accepts PRs. Entries must be truly universal — patterns that appear across all domains and all LLM workflows. Domain-specific terms belong in community packs, not core.
@@ -379,6 +374,7 @@ See [`docs/contributing-dictionaries.md`](docs/contributing-dictionaries.md) for
 | Scenario | Behaviour |
 |---|---|
 | Dictionaries differ at decompress | Stops with an error showing both dictionary hashes |
+| Text was compressed by 1.x | Stops with an error naming the version to use |
 | Input already compressed | Stops with a message and prints no output |
 
 ---

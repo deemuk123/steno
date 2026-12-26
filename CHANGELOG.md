@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.0.0] - Unreleased
+
+### Fixed
+
+- **`decompress` now returns the exact original text.** It used to lose capital letters, trailing spaces and repeated blank lines, and to expand codes inside other words ("The" could come back as "temperaturehe").
+- `steno_compress` (MCP) no longer appends a statistics comment, which ended up in the restored text.
+- Dictionary packs load in a fixed order, so the same packs give the same dictionary hash on every machine.
+
+### Changed
+
+- **Breaking:** the compressed format is now `v2`. Text compressed by 1.x must be decompressed with 1.1.0; newer versions stop with an error that says so.
+- **Breaking:** `StenoError` has a new variant, `OldFormat`.
+- Compression keeps all whitespace. Phrases match only when written as in the dictionary or with a capital first letter.
+
 ## [1.1.0] - 2026-05-16
 
 ### Added
