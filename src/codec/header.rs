@@ -1,7 +1,8 @@
 use sha2::{Sha256, Digest};
 use crate::dictionary::DictionarySet;
 
-pub const HEADER_PREFIX: &str = "[steno:v1:dict=";
+pub const HEADER_PREFIX: &str = "[steno:v2:dict=";
+const OLD_HEADER_PREFIX: &str = "[steno:v1:dict=";
 pub const HEADER_SUFFIX: &str = "]";
 
 /// Compute a short hash of the dictionary state for the header.
@@ -36,6 +37,11 @@ pub fn parse_header(text: &str) -> Option<&str> {
     } else {
         None
     }
+}
+
+/// Check if text was compressed by version 1.x.
+pub fn is_old_format(text: &str) -> bool {
+    text.starts_with(OLD_HEADER_PREFIX)
 }
 
 /// Strip the header from compressed text, returning the body.
