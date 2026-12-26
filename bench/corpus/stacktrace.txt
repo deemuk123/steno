@@ -1,0 +1,40 @@
+2026-11-03 14:22:07,418 ERROR [http-nio-8080-exec-7] c.e.orders.api.OrderController - Unhandled exception while processing POST /api/v2/orders
+java.lang.NullPointerException: Cannot invoke "com.example.orders.model.Customer.getAddress()" because the return value of "com.example.orders.model.Order.getCustomer()" is null
+	at com.example.orders.service.ShippingCalculator.estimate(ShippingCalculator.java:88)
+	at com.example.orders.service.OrderService.priceOrder(OrderService.java:142)
+	at com.example.orders.service.OrderService.create(OrderService.java:97)
+	at com.example.orders.service.OrderService$$SpringCGLIB$$0.create(<generated>)
+	at com.example.orders.api.OrderController.createOrder(OrderController.java:61)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at org.springframework.web.method.support.InvocableHandlerMethod.doInvoke(InvocableHandlerMethod.java:255)
+	at org.springframework.web.method.support.InvocableHandlerMethod.invokeForRequest(InvocableHandlerMethod.java:188)
+	at org.springframework.web.servlet.mvc.method.annotation.ServletInvocableHandlerMethod.invokeAndHandle(ServletInvocableHandlerMethod.java:118)
+	at org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerAdapter.invokeHandlerMethod(RequestMappingHandlerAdapter.java:926)
+	at org.springframework.web.servlet.DispatcherServlet.doDispatch(DispatcherServlet.java:1089)
+	at org.springframework.web.servlet.DispatcherServlet.doService(DispatcherServlet.java:979)
+	at org.springframework.web.servlet.FrameworkServlet.processRequest(FrameworkServlet.java:1014)
+	at org.springframework.web.servlet.FrameworkServlet.doPost(FrameworkServlet.java:914)
+	at jakarta.servlet.http.HttpServlet.service(HttpServlet.java:590)
+	at org.apache.catalina.core.ApplicationFilterChain.internalDoFilter(ApplicationFilterChain.java:195)
+	at org.apache.catalina.core.StandardWrapperValve.invoke(StandardWrapperValve.java:167)
+	at org.apache.coyote.http11.Http11Processor.service(Http11Processor.java:391)
+	at org.apache.tomcat.util.net.NioEndpoint$SocketProcessor.doRun(NioEndpoint.java:1736)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+	at java.base/java.lang.Thread.run(Thread.java:1583)
+2026-11-03 14:22:07,431 WARN  [http-nio-8080-exec-7] c.e.orders.api.GlobalExceptionHandler - Returning 500 for request id 7f3a9c12
+2026-11-03 14:22:09,002 ERROR [scheduler-2] c.e.orders.jobs.InventorySync - Sync failed after 3 attempts
+org.springframework.dao.DataAccessResourceFailureException: Unable to acquire JDBC Connection; nested exception is java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available, request timed out after 30000ms
+	at org.springframework.orm.jpa.vendor.HibernateJpaDialect.convertHibernateAccessException(HibernateJpaDialect.java:275)
+	at org.springframework.orm.jpa.JpaTransactionManager.doBegin(JpaTransactionManager.java:466)
+	at com.example.orders.jobs.InventorySync.run(InventorySync.java:54)
+Caused by: java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available, request timed out after 30000ms
+	at com.zaxxer.hikari.pool.HikariPool.createTimeoutException(HikariPool.java:696)
+	at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:181)
+	... 12 common frames omitted
+Traceback (most recent call last):
+  File "/srv/app/worker/tasks.py", line 212, in process_batch
+    result = transform(record)
+  File "/srv/app/worker/transform.py", line 77, in transform
+    return schema.load(record["payload"])
+KeyError: 'payload'

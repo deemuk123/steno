@@ -1,0 +1,33 @@
+Platform weekly sync — notes
+
+Attendees: Priya, Tomas, Wen, Abdi, Carla (notes)
+Agenda: 1) incident review  2) Q1 roadmap  3) on-call rota  4) AOB
+
+1. Incident review (Tuesday checkout outage, 47 min)
+- Root cause: connection pool on the payments service was sized for 40 connections, the new retry logic tripled the number of concurrent requests during a slow upstream response. Pool exhausted, health checks failed, the load balancer pulled all instances.
+- Tomas: the retry change went through code review but nobody looked at pool sizing. We need a checklist item for this.
+- Wen: alert fired after 9 minutes, which is too slow. The threshold is based on a 10 minute window.
+- Detection was actually by a customer support ticket, not by our alerting.
+- Actions:
+  - Tomas to cap retries at 2 with jitter and add a circuit breaker (this week)
+  - Wen to change the alert window to 2 minutes and add a pool saturation alert (this week)
+  - Abdi to write the postmortem and share it by Friday
+  - Carla to add "connection pool impact" to the review checklist
+
+2. Q1 roadmap
+- Priya presented the draft. Three themes: migrate remaining services off the old deploy pipeline, cut p95 build time from 14 min to under 8, and get staging to parity with production.
+- Discussion on build time: Abdi thinks remote caching alone gets us to 10 minutes. The rest needs test sharding, which is a bigger project. Agreed to do caching first and measure.
+- Tomas raised that staging parity is underspecified. Does it include data volume? Priya: no, config and topology only. Will make that explicit in the doc.
+- Wen asked whether we have capacity for the pipeline migration given two people are out in February. Priya to check with the service owners whether they can do their own migrations with our support.
+- Decision: roadmap approved in principle, Priya to circulate the final version on Monday.
+
+3. On-call rota
+- Currently 4 people on a weekly rotation, Carla joins from next month which makes it 5.
+- Abdi proposed moving handover from Monday 9:00 to Tuesday 10:00 so it does not collide with the Monday deploy freeze lift. No objections.
+- Reminder: update the runbook when you find something missing during a shift, do not leave it for later.
+
+4. AOB
+- Office move is confirmed for the 14th. Pack your desk by the 12th.
+- Wen is presenting the caching work at the engineering all-hands, slides review on Thursday.
+
+Next meeting: same time next week. Tomas to chair.
