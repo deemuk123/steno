@@ -7,5 +7,5 @@ pub mod layers;
 pub mod learn;
 pub mod mcp;
 
-pub use codec::{Codec, CompressedOutput, StenoError, build_codec};
+pub use codec::{build_codec, Codec, CompressedOutput, StenoError};
 pub use dictionary::DictionarySet;

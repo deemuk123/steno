@@ -1,6 +1,6 @@
+use crate::codec::header::{add_header, dict_hash, is_old_format, parse_header, strip_header};
 use crate::dictionary::DictionarySet;
-use crate::layers::substitute::{substitute, desubstitute};
-use crate::codec::header::{add_header, is_old_format, parse_header, strip_header, dict_hash};
+use crate::layers::substitute::{desubstitute, substitute};
 
 #[derive(Debug)]
 pub struct CompressedOutput {
@@ -22,7 +22,10 @@ impl CompressedOutput {
 
 #[derive(Debug)]
 pub enum StenoError {
-    DictionaryMismatch { expected: String, got: String },
+    DictionaryMismatch {
+        expected: String,
+        got: String,
+    },
     AlreadyCompressed,
     /// Compressed by version 1.x, whose format cannot be restored exactly.
     OldFormat,

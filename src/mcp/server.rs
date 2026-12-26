@@ -1,5 +1,5 @@
-use rmcp::{handler::server::wrapper::Parameters, schemars, tool, tool_router};
 use crate::build_codec;
+use rmcp::{handler::server::wrapper::Parameters, schemars, tool, tool_router};
 
 // ── Input schemas ────────────────────────────────────────────────────────────
 
@@ -19,11 +19,10 @@ impl StenoServer {
     /// Compress text to reduce LLM token usage.
     /// Returns steno-compressed text with a dictionary header so steno_decompress can restore it exactly.
     /// Savings depend on how much verbose phrasing the text contains.
-    #[tool(description = "Compress text to reduce LLM token usage. Returns compressed text with a steno header. Only text with many common filler phrases gets noticeably shorter; use steno_stats to check first.")]
-    fn steno_compress(
-        &self,
-        Parameters(TextInput { text }): Parameters<TextInput>,
-    ) -> String {
+    #[tool(
+        description = "Compress text to reduce LLM token usage. Returns compressed text with a steno header. Only text with many common filler phrases gets noticeably shorter; use steno_stats to check first."
+    )]
+    fn steno_compress(&self, Parameters(TextInput { text }): Parameters<TextInput>) -> String {
         let codec = build_codec();
         match codec.compress(&text) {
             // Nothing may be added here: steno_decompress has to return the exact original.
@@ -35,10 +34,7 @@ impl StenoServer {
     /// Decompress steno-compressed text back to the original.
     /// Requires the same dictionary state that was used to compress.
     #[tool(description = "Decompress steno-compressed text back to the original.")]
-    fn steno_decompress(
-        &self,
-        Parameters(TextInput { text }): Parameters<TextInput>,
-    ) -> String {
+    fn steno_decompress(&self, Parameters(TextInput { text }): Parameters<TextInput>) -> String {
         let codec = build_codec();
         match codec.decompress(&text) {
             Ok(original) => original,
@@ -48,16 +44,17 @@ impl StenoServer {
 
     /// Show compression statistics for text without modifying it.
     /// Useful for deciding whether compression is worth applying.
-    #[tool(description = "Show compression statistics for text without modifying it. Returns original size, compressed size, and savings %.")]
-    fn steno_stats(
-        &self,
-        Parameters(TextInput { text }): Parameters<TextInput>,
-    ) -> String {
+    #[tool(
+        description = "Show compression statistics for text without modifying it. Returns original size, compressed size, and savings %."
+    )]
+    fn steno_stats(&self, Parameters(TextInput { text }): Parameters<TextInput>) -> String {
         let codec = build_codec();
         match codec.compress(&text) {
             Ok(out) => format!(
                 "original:   {} bytes\ncompressed: {} bytes\nsaved:      {:.1}%",
-                out.original_len, out.compressed_len, out.ratio()
+                out.original_len,
+                out.compressed_len,
+                out.ratio()
             ),
             Err(e) => format!("steno error: {}", e),
         }
@@ -67,7 +64,7 @@ impl StenoServer {
 // ── Entry point ──────────────────────────────────────────────────────────────
 
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    use rmcp::{ServiceExt, transport::stdio};
+    use rmcp::{transport::stdio, ServiceExt};
 
     // All logs go to stderr — stdout is reserved for MCP protocol messages
     tracing_subscriber::fmt()

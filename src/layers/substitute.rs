@@ -96,7 +96,10 @@ impl<'a> Table<'a> {
         let mut by_code = entries.clone();
         by_code.sort_by_key(|(_, code)| std::cmp::Reverse(code.len()));
         entries.sort_by_key(|(phrase, _)| std::cmp::Reverse(phrase.len()));
-        Self { by_phrase: entries, by_code }
+        Self {
+            by_phrase: entries,
+            by_code,
+        }
     }
 
     /// Match a phrase at the start of `rest`: its length, its code, and whether
@@ -112,15 +115,19 @@ impl<'a> Table<'a> {
             let saves = code.len() + usize::from(capital) < phrase.len();
             // The text after the phrase could join up with the code to form a
             // longer code. Only substitute if it will be read back as `code`.
-            (saves && at_boundary(after) && self.reads_back_as(code, after))
-                .then_some((phrase.len(), code, capital))
+            (saves && at_boundary(after) && self.reads_back_as(code, after)).then_some((
+                phrase.len(),
+                code,
+                capital,
+            ))
         })
     }
 
     fn reads_back_as(&self, code: &str, after: &str) -> bool {
         let tail = &after[..after.find(is_space).unwrap_or(after.len())];
         let token = format!("{code}{tail}");
-        self.match_code(&token).is_some_and(|(_, found)| found == code)
+        self.match_code(&token)
+            .is_some_and(|(_, found)| found == code)
     }
 
     /// Match the longest code at the start of `rest`.

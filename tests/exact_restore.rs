@@ -32,26 +32,48 @@ fn assert_exact(codec: &Codec, text: &str) {
 
 #[test]
 fn keeps_capital_letters() {
-    for text in ["In order to win", "IN ORDER TO win", "In Order To win", "in order to win"] {
+    for text in [
+        "In order to win",
+        "IN ORDER TO win",
+        "In Order To win",
+        "in order to win",
+    ] {
         assert_exact(&core_only(), text);
     }
 }
 
 #[test]
 fn keeps_whitespace() {
-    for text in ["", "\n", "a  \n\n\n\nb\n", "\n\n  in order to  \n", "in order to\r\nwin\r\n", "\tin order to\t"] {
+    for text in [
+        "",
+        "\n",
+        "a  \n\n\n\nb\n",
+        "\n\n  in order to  \n",
+        "in order to\r\nwin\r\n",
+        "\tin order to\t",
+    ] {
         assert_exact(&core_only(), text);
     }
 }
 
 #[test]
 fn does_not_expand_codes_inside_words() {
-    assert_exact(&all_packs(), "The Total was 5 T and the BP rose. We retry into significant returns.");
+    assert_exact(
+        &all_packs(),
+        "The Total was 5 T and the BP rose. We retry into significant returns.",
+    );
 }
 
 #[test]
 fn keeps_text_that_already_looks_like_codes_or_marks() {
-    for text in ["The arrow → stays", "→", "~→ ^→ ~^→ ~~→ ^^→", "~ ^ ~x ^x", "e.g. this, e.g. that", "→."] {
+    for text in [
+        "The arrow → stays",
+        "→",
+        "~→ ^→ ~^→ ~~→ ^^→",
+        "~ ^ ~x ^x",
+        "e.g. this, e.g. that",
+        "→.",
+    ] {
         assert_exact(&core_only(), text);
         assert_exact(&all_packs(), text);
     }
@@ -118,11 +140,16 @@ fn restores_random_text() {
         }
     }
     pieces.sort();
-    let glue = [" ", " ", " ", "", "\n", "\r\n", "\t", "  ", ".", ",", ":", ". ", "~", "^", "~^", "é", " x "];
+    let glue = [
+        " ", " ", " ", "", "\n", "\r\n", "\t", "  ", ".", ",", ":", ". ", "~", "^", "~^", "é",
+        " x ",
+    ];
 
     let mut state = 0x5EED_u64;
     let mut pick = |n: usize| {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         (state >> 33) as usize % n
     };
     for _ in 0..3000 {
@@ -140,5 +167,8 @@ fn old_format_is_refused_with_a_clear_error() {
     let old = "[steno:v1:dict=a754488e]\n→ win";
     let error = core_only().decompress(old).unwrap_err();
     assert!(error.to_string().contains("1.1.0"), "{error}");
-    assert!(matches!(core_only().compress(old), Err(StenoError::AlreadyCompressed)));
+    assert!(matches!(
+        core_only().compress(old),
+        Err(StenoError::AlreadyCompressed)
+    ));
 }

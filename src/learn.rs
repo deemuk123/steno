@@ -1,7 +1,7 @@
+use crate::dictionary::DictionarySet;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use serde::{Serialize, Deserialize};
-use crate::dictionary::DictionarySet;
 
 /// Tracks n-gram frequencies across text passed through `steno learn`.
 /// Persisted to `usage.toml` in the steno config directory.
@@ -35,8 +35,15 @@ impl UsageStats {
     pub fn learn_text(&mut self, text: &str) {
         let words: Vec<String> = text
             .split_whitespace()
-            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
-            .filter(|w| w.len() >= 2 && w.chars().all(|c| c.is_alphabetic() || c == '-' || c == '\''))
+            .map(|w| {
+                w.trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_lowercase()
+            })
+            .filter(|w| {
+                w.len() >= 2
+                    && w.chars()
+                        .all(|c| c.is_alphabetic() || c == '-' || c == '\'')
+            })
             .collect();
 
         for n in 2..=4usize {
@@ -61,9 +68,7 @@ impl UsageStats {
         let mut candidates: Vec<_> = self
             .phrases
             .iter()
-            .filter(|(phrase, count)| {
-                **count >= min_count && !dict.entries.contains_key(*phrase)
-            })
+            .filter(|(phrase, count)| **count >= min_count && !dict.entries.contains_key(*phrase))
             .map(|(p, c)| (p.clone(), *c))
             .collect();
         candidates.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));

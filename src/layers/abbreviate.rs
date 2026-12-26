@@ -1,5 +1,5 @@
 use crate::dictionary::DictionarySet;
-use crate::layers::substitute::{substitute, desubstitute};
+use crate::layers::substitute::{desubstitute, substitute};
 
 /// Layer 3: Apply domain-specific and personal abbreviations.
 /// Structurally identical to Layer 2 but operates on a separate dictionary set,
