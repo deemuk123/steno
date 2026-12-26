@@ -1,386 +1,144 @@
 # steno
 
-> An experimental tool that shortens text before it goes into your LLM.
+An experiment in shortening text before it goes into an LLM, with exact restore.
 
-> [!NOTE]
-> **Restoring is exact from v2.0.0.** `decompress` returns your original text byte for byte. Version 1.x could change it, so don't rely on 1.x to restore anything. Savings are small on ordinary text: see [Measured results](#measured-results).
+> [!IMPORTANT]
+> **Measured in real tokens, steno does not save anything yet.** On the benchmark in this repository it adds about 2% tokens, and shrinks bytes by 0 to 4%. What does work: `decompress` returns your original text byte for byte. The project is being rebuilt around a different approach. See [Measured results](#measured-results) and [What comes next](#what-comes-next).
 
----
-
-## What is steno?
-
-`steno` is a Rust-based text compression tool for LLM context. It sits between your content and your LLM, making every token count.
-
-Unlike RTK (which compresses command output) and MemPalace (which manages conversation memory), steno compresses **any** text before it reaches the LLM context window — documents, wiki pages, conversation history, prompts, source files.
+The crate and the command are called **`deemuk`**. The crate named `steno` on crates.io is an unrelated project.
 
 ---
 
-## The Problem
+## What it does today
 
-Every token you send to an LLM costs money and burns context window. Most of that text is padded with:
-- Structural boilerplate (markdown decoration, redundant whitespace)
-- Common verbose phrases ("in order to", "it is important to note that")
-- Repeated domain terms that could be abbreviated
+steno replaces common phrases with short codes from a dictionary, and can turn the result back into the exact original.
 
-RTK solves this for command output. Nothing solves it for everything else.
-
----
-
-## How It Works
-
-```
-Input text
-    ↓
-Phrase substitution    — phrases from the core dictionary and your packs → short codes
-    ↓
-Compressed output → LLM context window
+```console
+$ echo "in order to succeed you must for example practice" | deemuk compress
+[steno:v2:dict=a5b11cd1]
+→ succeed you must e.g. practice
 ```
 
-Two marks make this reversible. `^` before a code means the phrase started with a capital letter. `~` before a word means it already looked like a code in your text, so it is left alone when restoring.
+The first line is a header. It records which dictionaries were used, so `decompress` can refuse to restore with the wrong ones.
 
----
+Two marks make the result reversible. `^` before a code means the phrase started with a capital letter. `~` before a word means it already looked like a code in your text, so it is left alone when restoring.
 
-## The Dictionary
+## Measured results
 
-The dictionary is the product. steno ships with a **universal core dictionary** covering common LLM patterns. The community contributes **domain packs**:
+Version 2.0.0, nine short texts from [`bench/corpus`](bench/corpus), tokens counted with OpenAI's `o200k_base` tokenizer. The header is included. Negative means smaller.
 
-| Pack | Coverage | Install |
-|------|----------|---------|
-| `steno-dict-code` | Programming, stack traces, dev workflow | in this repo, add with `deemuk dict add` |
-| `steno-dict-science` | Research papers, methodology, LLM benchmarks | in this repo, add with `deemuk dict add` |
-| `steno-dict-medical` | Clinical notes, diagnoses, pharmacology | in this repo, add with `deemuk dict add` |
-| *(your domain)* | Anything | `deemuk dict add ./your-pack.toml` |
+Core dictionary only:
 
-Users can also run `deemuk learn <path>` to build a **personal extension dictionary** from their own corpus. The more users contribute, the better compression gets for everyone.
+| File | Bytes | After | Change | Tokens | After | Change |
+|---|---:|---:|---:|---:|---:|---:|
+| `abstract.txt` | 1,276 | 1,285 | +0.7% | 255 | 269 | +5.5% |
+| `ai_prose.txt` | 2,432 | 2,250 | -7.5% | 492 | 501 | +1.8% |
+| `chat.txt` | 2,034 | 2,060 | +1.3% | 637 | 652 | +2.4% |
+| `clinical.txt` | 1,271 | 1,296 | +2.0% | 281 | 295 | +5.0% |
+| `code.py` | 3,732 | 3,757 | +0.7% | 840 | 854 | +1.7% |
+| `meeting_notes.txt` | 2,465 | 2,484 | +0.8% | 574 | 591 | +3.0% |
+| `readme.md` | 2,829 | 2,854 | +0.9% | 748 | 762 | +1.9% |
+| `stacktrace.txt` | 3,660 | 3,686 | +0.7% | 797 | 812 | +1.9% |
+| `tech_explainer.txt` | 1,895 | 1,918 | +1.2% | 342 | 360 | +5.3% |
+| **Total** | 21,594 | 21,590 | -0.0% | 4,966 | 5,096 | +2.6% |
 
----
+With the three packs in [`dictionaries/community`](dictionaries/community) installed, the total is 21,594 to 20,804 bytes (-3.7%) and 4,966 to 5,050 tokens (+1.7%). One file gets cheaper in tokens: `clinical.txt`, by 2.5%.
 
-## Where It Fits
+Why bytes and tokens disagree: a tokenizer already stores a common phrase such as "in order to" in very few tokens, and an unusual code such as `fthrmr:` can take more tokens than the word it replaces. The header costs about 14 tokens on its own.
 
-steno is a **standalone tool**. It can also sit alongside RTK and/or MemPalace, but neither is required and there is no built-in integration with either.
+Reproduce it:
 
-### steno alone
+```bash
+pip install tiktoken
+cargo build --release
+python3 bench/tokens.py                # the table above
+python3 bench/tokens.py your-file.md   # your own text
 ```
-Your content  ──→  deemuk compress  ──→  LLM context window
+
+## When not to use steno
+
+- **To save LLM tokens today.** It does not, as the table shows.
+- **To store or send files.** `gzip`, `zstd` or `xz` make text 60 to 80% smaller. steno makes it 0 to 4% smaller, handles UTF-8 text only, and has no checksum.
+- **For context you send again and again.** Your provider's prompt caching bills repeated input at a fraction of the normal price, with no change to the text.
+- **On text already in a conversation.** The MCP tools take text the model has already read, so they cannot reduce what it costs.
+
+## Install
+
+```bash
+cargo install --git https://github.com/deemuk123/steno
 ```
-Compresses documents, wiki pages, prompts, conversation history before they reach the LLM. Best for: anyone feeding large text into an LLM who wants fewer tokens.
 
----
+`cargo install deemuk` installs 1.1.0 from crates.io, which is older: its restore is not exact and its documentation claims savings that were never measured in tokens. The prebuilt v1.0.0 release binaries are older still, and their command is `steno`.
 
-### steno + RTK *(optional)*
+## Usage
+
+```bash
+deemuk compress notes.md > notes.steno     # or: cat notes.md | deemuk compress
+deemuk decompress notes.steno              # prints the exact original
+deemuk stats notes.md                      # sizes before and after, in bytes
+deemuk gain                                # running total over every compress
 ```
-Bash commands  ──→  RTK  ──→  compact command output  ──→  LLM
-Your text      ──→  steno ──→  compressed prose        ──→  LLM
+
+`stats` and `gain` report bytes, and show growth as a negative saving.
+
+### Dictionary packs
+
+```bash
+deemuk dict list
+deemuk dict add ./dictionaries/community/steno-dict-code.toml
+deemuk dict remove steno-dict-code
+deemuk dict personal-add "your long phrase" "ylp"
 ```
-RTK handles structured command output (test results, git diffs, build logs). steno handles unstructured prose. The combination has not been benchmarked.
 
-Best for: developers using Claude Code or similar AI coding assistants.
+A pack is a TOML file with a `[meta]` block and an `[entries]` table of `"phrase" = "code"`. See [`docs/contributing-dictionaries.md`](docs/contributing-dictionaries.md).
 
----
+`deemuk learn <file>` records which phrases occur often in a file, and `deemuk suggest` lists candidates for your personal dictionary. Most of what it suggests today cannot be matched by the engine, so treat it as unfinished.
 
-### steno + MemPalace *(optional)*
-```
-Past sessions  ──→  MemPalace  ──→  relevant memories (semantic search)
-                                         ↓
-Your content   ──→  deemuk compress  ──→  LLM context window
-```
-MemPalace retrieves only the memories relevant to your current session. steno compresses those memories further before they enter context. The combination has not been benchmarked.
-
-Best for: anyone using MemPalace for long-running AI sessions or personal knowledge bases.
-
----
-
-### steno + RTK + MemPalace *(full stack)*
-```
-Bash output   ──→  RTK        ──→  ┐
-Past memories ──→  MemPalace  ──→  ├──→  deemuk compress  ──→  LLM
-Documents     ──→  steno      ──→  ┘
-```
-Every token source is compressed. Command output, memory retrieval, and document context all arrive at the LLM in their most compact form.
-
-Best for: power users running long, complex AI sessions where context window and cost are real constraints.
-
----
-
-> All integrations are optional. steno works perfectly on its own.
-
----
-
-## Interfaces
-
-steno ships as three things in one:
-
-| Interface | Use case |
-|-----------|----------|
-| **CLI** | Pipe text through steno in any workflow |
-| **Rust library (crate)** | Import steno into your own tools |
-| **MCP server** | Native tool for Claude, Cursor, Windsurf, any MCP-compatible LLM |
-
----
-
-## MCP Setup
-
-steno works as an MCP server with Claude Code, Cursor, Windsurf, and any MCP-compatible client.
-
-### Claude Code
+### MCP server
 
 ```bash
 claude mcp add steno -- deemuk serve
 ```
 
-### Cursor / Windsurf
-
-Add to your MCP config file:
+or, in an MCP config file:
 
 ```json
-{
-  "mcpServers": {
-    "steno": {
-      "command": "deemuk",
-      "args": ["serve"]
-    }
-  }
-}
+{ "mcpServers": { "steno": { "command": "deemuk", "args": ["serve"] } } }
 ```
 
-### Available MCP tools
+It offers `steno_compress`, `steno_decompress` and `steno_stats`, each taking `{ "text": "..." }`. Read [When not to use steno](#when-not-to-use-steno) first: these tools cannot save context.
 
-| Tool | Description |
-|------|-------------|
-| `steno_compress` | Compress text to reduce token usage |
-| `steno_decompress` | Restore compressed text to the exact original |
-| `steno_stats` | Show savings % without modifying text |
+### As a library
 
-All three tools accept `{ "text": "..." }` as input.
-
----
-
-## Usage
-
-### Install
-
-```bash
-# The crate and command are called deemuk.
-# The crate named "steno" on crates.io is an unrelated project.
-cargo install deemuk
-
-# Latest source, if v2.0.0 is not on crates.io yet:
-cargo install --git https://github.com/deemuk123/steno
-
-# Prebuilt v1.0.0 binaries for Linux, macOS and Windows (older; the command in these is `steno`)
-# https://github.com/deemuk123/steno/releases/tag/v1.0.0
+```rust
+let codec = steno::build_codec();
+let packed = codec.compress("in order to test this").unwrap();
+assert_eq!(codec.decompress(&packed.text).unwrap(), "in order to test this");
 ```
-
-### Compress text
-
-```bash
-echo "in order to succeed you must for example practice" | deemuk compress
-cat document.md | deemuk compress > document.steno
-```
-
-### Decompress
-
-```bash
-cat document.steno | deemuk decompress
-deemuk decompress document.steno
-```
-
-### Check savings without compressing
-
-```bash
-cat document.md | deemuk stats
-# Example output format; see Measured results for real numbers
-# Original:   1240 bytes
-# Compressed:  891 bytes
-# Saved:       28.1%
-```
-
-### Manage dictionary packs
-
-```bash
-deemuk dict list
-deemuk dict add ./steno-dict-code.toml
-deemuk dict remove steno-dict-code
-```
-
-### See cumulative compression savings
-
-```bash
-deemuk gain
-# Example output format
-# Steno gain report
-# -----------------
-# Runs:      47
-# Original:  284,102 bytes
-# Saved:     91,438 bytes  (32.2%)
-```
-
-Every `deemuk compress` run is automatically recorded. `deemuk gain` shows the totals.
-
-### Learn from your own corpus
-
-```bash
-# Analyze any text file and track phrase frequencies
-deemuk learn ./my-notes.md
-deemuk learn ./docs/
-
-# See top phrases not yet in any dictionary
-deemuk suggest --min 5 --top 20
-
-# Auto-add all suggestions to your personal dictionary
-deemuk suggest --min 5 --add
-
-# Or add one at a time
-deemuk dict personal-add "your verbose phrase" "short-code"
-```
-
-The more you `learn`, the better `suggest` gets. Personal dictionary entries stack on top of all community packs.
-
----
-
-## Measured results
-
-Measured in December 2026 on v2.0.0 with only the core dictionary. Sizes are bytes, not tokens, and include the 25-byte header.
-
-| Input | Before | After | Change |
-|---|---|---|---|
-| Paragraph written to be full of filler phrases | 527 | 426 | 19% smaller |
-| This project's design document | 6,695 | 6,729 | slightly larger |
-| This project's `src/main.rs` | 16,461 | 16,491 | slightly larger |
-| Three-line prose sample | 197 | 214 | 9% larger |
-
-Savings depend on how many dictionary phrases the text contains. Ordinary documents and code may not shrink at all.
-
----
 
 ## Known limitations
 
-- **Short or ordinary text can grow**, because of the header.
-- **Decompression needs the same dictionaries** that were installed when the text was compressed. Otherwise it stops with an error.
-- **Text compressed by 1.x** has to be decompressed with 1.x. Newer versions stop with an error that says so.
-- **`dict add` takes a local file only**, not a GitHub address.
+- **Output can be larger than input**, in bytes and usually in tokens.
+- **Restoring needs the same dictionaries** that were installed when the text was compressed. Adding a pack or a personal entry changes the dictionary, and text compressed before that stops with a "Dictionary mismatch" error until the change is undone.
+- **No integrity check.** If compressed text is edited, `decompress` cannot tell.
+- **Text compressed by 1.x** has to be decompressed with 1.1.0. Newer versions stop with an error that says so.
+- **UTF-8 text only.** Binary files are refused.
+- **`dict add` takes a local file**, not a web address.
 
----
+## What comes next
 
-## Status
+A fixed list of English phrases cannot beat a tokenizer that already encodes those phrases cheaply. Early experiments point somewhere else: finding what repeats inside each input (long paths, repeated lines, long identifiers) and giving it a short name for that input only. Rough prototypes cut tokens by a quarter to two thirds on file listings, lock files and package tables, by under a tenth on source code, and not at all on prose. Whether a model reads such text as well as the original is not yet tested.
 
-> **v2.0.0.** The CLI, MCP server, dictionary packs, `deemuk learn` and `deemuk gain` all run, and decompression is exact.
+The plan:
 
-### Previous milestones
-> Phase 3 complete — MCP server with steno_compress, steno_decompress, steno_stats; works with Claude Code, Cursor, Windsurf.
-
-### Journey Log
-
-| Date | Milestone |
-|------|-----------|
-| 2026-04-12 | Idea conceived — stenography applied to LLM token compression |
-| 2026-04-12 | Core concept approved: 3-layer compression + community dictionary + Rust + 3 interfaces |
-| 2026-04-12 | Architecture approved: layered pipeline, TOML dictionary format, codec orchestration |
-| 2026-04-12 | Interfaces approved: CLI + Rust crate + MCP server, standalone + optional RTK/MemPalace pairing |
-| 2026-04-12 | Dictionary design approved: 3-tier system (core + community packs + personal), open publishing model |
-| 2026-04-12 | Error handling approved: fail-safe compression, loud decompression errors, 3-level test strategy |
-| 2026-04-12 | Full design complete — moving to implementation planning |
-| 2026-04-12 | Phase 1 complete — core Rust crate with 3-layer pipeline, universal dictionary, full test coverage |
-| 2026-04-12 | Phase 2 complete — full CLI with compress/decompress/stats/dict commands, cross-platform CI (Windows/Linux/macOS) |
-| 2026-04-12 | Phase 3 complete — MCP server with steno_compress, steno_decompress, steno_stats tools; works with Claude Code, Cursor, Windsurf |
-| 2026-04-12 | Phase 4 complete — release pipeline (GitHub Actions), contributing guide, steno-dict-code community pack, `deemuk gain` command |
-
----
-
-## Architecture
-
-```
-steno/
-  src/
-    main.rs              ← CLI entry point
-    lib.rs               ← public library API (the crate)
-    layers/
-      strip.rs           ← whitespace cleanup (not used by compress)
-      substitute.rs      ← reversible phrase substitution
-      abbreviate.rs      ← alias of substitute, for domain packs
-    dictionary/
-      core.rs            ← bundled universal dictionary (compiled in)
-      loader.rs          ← loads community packs + user extensions
-    mcp/
-      server.rs          ← MCP server exposing compress/decompress tools
-    codec/               ← compress + decompress pipeline orchestration
-    learn.rs             ← corpus analysis for `deemuk learn`
-    gain.rs              ← cumulative savings tracker
-  dictionaries/
-    core/
-      universal.toml     ← universal pattern dictionary (shipped with binary)
-    community/           ← domain packs
-```
-
-**Dictionary format:** TOML files — human-readable, diff-friendly, easy to PR.
-```toml
-# Example entry in universal.toml
-"in order to" = "→"
-"it is important to note that" = "‼"
-"as mentioned above" = "↑"
-"the following" = "ff:"
-```
-
-The header stores a short hash of the dictionaries used, so `decompress` can detect a mismatch.
-
----
+1. An experiment on real inputs, with a public table and a pass mark: at least 10% fewer tokens on one class of input, legend included, with no drop in the answers a model gives.
+2. If it passes, a rebuild around that approach, with a self-describing format and a checksum, so restoring never depends on what is installed.
+3. If it fails, this README will say so.
 
 ## Contributing
 
-### Creating Your Own Dictionary
+Bug reports and measurements are the most useful contributions right now: run `bench/tokens.py` on your own text and open an issue with the table. See [`CONTRIBUTING.md`](CONTRIBUTING.md), and [`bench/README.md`](bench/README.md) for the rules numbers in this project must follow.
 
-Anyone can create and publish a steno dictionary pack. No permission needed.
+## License
 
-**1. Create a TOML file:**
-```toml
-# steno-dict-mycomain/dict.toml
-[meta]
-name        = "steno-dict-mydomain"
-description = "Abbreviations for [your domain]"
-author      = "your-github-username"
-version     = "0.1.0"
-language    = "en"
-
-[entries]
-"your verbose phrase"    = "short"
-"another long pattern"   = "abbr"
-```
-
-**2. Publish to GitHub** as `github-username/steno-dict-<name>`
-
-**3. Users install it:**
-```bash
-# download the pack's dict.toml first
-deemuk dict add ./dict.toml
-```
-
-That's it. No approval needed. The community discovers quality packs organically.
-
-### Dictionary Quality Guidelines *(not rules)*
-- Each abbreviation should be readable by an LLM without a decoder
-- Prefer symbols and short words over cryptic codes
-- Include the `[meta]` block so users know what they're installing
-- Give each phrase its own code. Codes that contain spaces, start with `^` or `~`, or are not shorter than the phrase are ignored
-
-### Contributing to the Core Dictionary
-The universal core dictionary (`dictionaries/core/universal.toml`) accepts PRs. Entries must be truly universal — patterns that appear across all domains and all LLM workflows. Domain-specific terms belong in community packs, not core.
-
-See [`docs/contributing-dictionaries.md`](docs/contributing-dictionaries.md) for full guidelines and [`CONTRIBUTING.md`](CONTRIBUTING.md) for code contributions.
-
----
-
-## Error Handling
-
-| Scenario | Behaviour |
-|---|---|
-| Dictionaries differ at decompress | Stops with an error showing both dictionary hashes |
-| Text was compressed by 1.x | Stops with an error naming the version to use |
-| Input already compressed | Stops with a message and prints no output |
-
----
-
-## Inspiration
-
-- [Gregg Shorthand](https://en.wikipedia.org/wiki/Gregg_shorthand) — the original stenographic system
-- [Pitman Shorthand](https://en.wikipedia.org/wiki/Pitman_shorthand) — phonetic compression for speed writing
-- [Vannevar Bush's Memex](https://en.wikipedia.org/wiki/Memex) — associative trails through knowledge
+MIT. See [`LICENSE`](LICENSE).

@@ -4,9 +4,28 @@ on:
   push:
     branches: [main, master]
   pull_request:
-    branches: [main, master]
+
+permissions:
+  contents: read
 
 jobs:
+  lint:
+    name: Format and lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+
   test:
     name: Test on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

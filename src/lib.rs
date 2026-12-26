@@ -1,4 +1,6 @@
-// steno — compress anything going into your LLM
+//! steno: shorten text with a phrase dictionary and restore it exactly.
+//!
+//! Experimental. See the README for what it does and does not save.
 pub mod codec;
 pub mod config;
 pub mod dictionary;

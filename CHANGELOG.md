@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- `decompress` no longer crashes on a header with nothing after it.
+- `stats` and `gain` show growth as a negative saving. They used to show 0%.
+- Messages name the installed command, `deemuk`. They used to tell you to run `steno`, which is not installed.
+- `dict remove` refuses names that point outside the packs folder.
+- Output piped into a program that stops reading early (`| head`) ends quietly.
+- The MCP server reports its own name and version, and a failing tool is marked as an error.
 - **`decompress` now returns the exact original text.** It used to lose capital letters, trailing spaces and repeated blank lines, and to expand codes inside other words ("The" could come back as "temperaturehe").
 - `steno_compress` (MCP) no longer appends a statistics comment, which ended up in the restored text.
 - Dictionary packs load in a fixed order, so the same packs give the same dictionary hash on every machine.
@@ -11,7 +17,13 @@
 ### Changed
 
 - **Breaking:** the compressed format is now `v2`. Text compressed by 1.x must be decompressed with 1.1.0; newer versions stop with an error that says so.
-- **Breaking:** `StenoError` has a new variant, `OldFormat`.
+- **Breaking:** `StenoError` has two new variants, `OldFormat` and `NotCompressed`.
+- **Breaking:** `GainStats::bytes_saved` returns `i64`, so it can be negative.
+- `stats` prints to standard output and says that it counts bytes, not tokens.
+- The README, crate description and help text no longer claim token savings. The README now carries a token table produced by `bench/tokens.py`, including the cases that get worse.
+- Removed launch drafts, planning notes and an HTML report whose figures were never measured in tokens.
+- The published crate no longer contains local build settings or repository housekeeping files.
+- The automatic tests also check formatting and lints.
 - Compression keeps all whitespace. Phrases match only when written as in the dictionary or with a capital first letter.
 
 ## [1.1.0] - 2026-05-16

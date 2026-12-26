@@ -13,13 +13,13 @@ labels: bug
 **Steps to reproduce**
 
 ```
-steno <command>
+deemuk <command>
 ```
 
 **Version**
 
 ```
-steno --version
+deemuk --version
 ```
 
 **Platform:** <!-- Windows / Linux / macOS -->
