@@ -50,14 +50,24 @@ All tests must pass before submitting.
 
 1. Fork the repo and create a branch (`git checkout -b feat/my-feature`)
 2. Make your changes
-3. Run `cargo test` — all tests must pass
-4. Run `cargo clippy` — no warnings
+3. Run the same checks the automatic tests run:
+   ```bash
+   cargo fmt --check
+   cargo clippy --all-targets -- -D warnings
+   cargo test
+   ```
+4. If your change affects output size, run `python3 bench/tokens.py` and include the table
 5. Open a PR against `main`
+
+### Numbers
+
+Any claim about savings must be in tokens, name the tokenizer, include the header, and come from a command a reader can run. See [bench/README.md](bench/README.md).
 
 ### What we accept
 
 - Bug fixes with a regression test
 - New CLI subcommands (discuss in an issue first)
+- Measurements: `bench/tokens.py` tables from your own text, good or bad
 - Performance improvements with benchmarks
 - New dictionary entries to `dictionaries/core/universal.toml`
 - Documentation improvements

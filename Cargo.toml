@@ -2,11 +2,13 @@
 name = "deemuk"
 version = "2.0.0"
 edition = "2021"
-description = "Compress any text before it enters your LLM. Less tokens, same meaning."
+description = "Experimental: shorten text with a phrase dictionary and restore it exactly. Does not reduce LLM tokens yet."
+readme = "README.md"
+include = ["src/**", "dictionaries/**", "tests/**", "bench/**", "docs/**", "README.md", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md"]
 license = "MIT"
 repository = "https://github.com/deemuk123/steno"
-keywords = ["llm", "compression", "tokens", "cli", "nlp"]
-categories = ["command-line-utilities", "text-processing", "compression"]
+keywords = ["llm", "tokens", "cli", "text", "mcp"]
+categories = ["command-line-utilities", "text-processing"]
 
 [dependencies]
 toml = "0.8"

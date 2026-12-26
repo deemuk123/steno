@@ -1,6 +1,8 @@
 # Contributing Dictionaries
 
-Anyone can create and publish a steno dictionary pack. No permission needed — the community discovers quality packs organically.
+Anyone can create and publish a steno dictionary pack. No permission needed.
+
+> **Before you invest time:** packs make text shorter in bytes, but measured in LLM tokens they have not saved anything so far (see the README's measured results). A short code is not automatically a cheap one: `fthrmr:` costs more tokens than "furthermore". Check your pack with `python3 bench/tokens.py your-sample.txt` before publishing numbers. The command is `deemuk`.
 
 ---
 
@@ -25,9 +27,9 @@ language    = "en"
 ### 2. Test it locally
 
 ```bash
-steno dict add ./steno-dict-mypack.toml
-echo "your verbose phrase" | steno compress
-echo "your verbose phrase" | steno compress | steno decompress
+deemuk dict add ./steno-dict-mypack.toml
+echo "your verbose phrase" | deemuk compress
+echo "your verbose phrase" | deemuk compress | deemuk decompress
 ```
 
 The second command should reproduce the original text exactly. If it doesn't, there's a conflict in your entries.
@@ -41,7 +43,7 @@ Put your TOML file at the root as `dict.toml`.
 ### 4. Users install it
 
 ```bash
-steno dict add ./dict.toml
+deemuk dict add ./dict.toml
 ```
 
 ---
@@ -53,6 +55,7 @@ These are guidelines, not rules. The community decides what's good.
 ### DO
 
 - **Make abbreviations readable by an LLM without a decoder.** `"machine learning"` → `"ML"` is good. `"machine learning"` → `"x7q"` is not.
+- **Count tokens, not letters.** Run `bench/tokens.py` on a sample with and without your pack.
 - **Prefer symbols and short words over cryptic codes.** `"therefore"` → `"∴"` is readable in context.
 - **Target truly verbose phrases.** The best entries are phrases you'd never write concisely yourself but that appear constantly in your domain.
 - **Test round-trip fidelity.** Every entry must compress and decompress back to the original exactly.
@@ -71,10 +74,11 @@ These are guidelines, not rules. The community decides what's good.
 
 Each entry must satisfy:
 
-1. **Pattern** (left side): the full phrase to match. Case-insensitive during matching.
-2. **Code** (right side): the short replacement. Must be unique across all entries in the file.
-3. **No substring conflicts:** `"in order to"` and `"in order"` in the same dict can cause ambiguous matches. Use one or the other.
-4. **No empty strings.** Both pattern and code must be non-empty.
+1. **Pattern** (left side): the full phrase to match. It matches only when written exactly as in the dictionary, or with a capital first letter ("In order to"). Other capitalization is left alone, so that restoring is exact.
+2. **Code** (right side): the short replacement. It must be shorter than the phrase in bytes, contain no spaces, and not start with `^` or `~`. Entries that break these rules are ignored.
+3. **One code per phrase.** If two phrases share a code, only the alphabetically first phrase is used.
+4. **Longest match wins.** `"in order to"` and `"in order"` can both be present; the longer phrase is tried first.
+5. **No empty strings.** Both pattern and code must be non-empty.
 
 ```toml
 [entries]
@@ -129,19 +133,19 @@ Before publishing, run these checks:
 
 ```bash
 # 1. Install your pack
-steno dict add ./your-pack.toml
+deemuk dict add ./your-pack.toml
 
 # 2. Test compression
-echo "your test phrase" | steno compress
+echo "your test phrase" | deemuk compress
 
 # 3. Test round-trip fidelity (output must match input exactly)
-echo "your test phrase" | steno compress | steno decompress
+echo "your test phrase" | deemuk compress | deemuk decompress
 
 # 4. Test stats
-echo "your test phrase" | steno stats
+echo "your test phrase" | deemuk stats
 
 # 5. Test with a real document from your domain
-cat sample-document.txt | steno compress | steno decompress > restored.txt
+cat sample-document.txt | deemuk compress | deemuk decompress > restored.txt
 diff sample-document.txt restored.txt  # should be empty
 ```
 
@@ -151,7 +155,9 @@ diff sample-document.txt restored.txt  # should be empty
 
 See `dictionaries/community/` for reference implementations:
 
-- `steno-dict-code.toml` — programming and software engineering terms
+- `steno-dict-code.toml`: programming and software engineering terms
+- `steno-dict-science.toml`: research papers and methodology
+- `steno-dict-medical.toml`: clinical notes
 
 ---
 
