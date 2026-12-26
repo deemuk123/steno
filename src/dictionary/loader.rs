@@ -15,8 +15,11 @@ pub fn load_from_dir(dir: &Path) -> DictionarySet {
         Err(_) => return set,
     };
 
-    for entry in entries.flatten() {
-        let path = entry.path();
+    // Directory order differs between machines, and later packs win.
+    let mut paths: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+
+    for path in paths {
         if path.extension().and_then(|e| e.to_str()) != Some("toml") {
             continue;
         }

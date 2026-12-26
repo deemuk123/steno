@@ -1,10 +1,6 @@
 use crate::dictionary::DictionarySet;
-use crate::layers::{
-    strip::strip,
-    substitute::{substitute, desubstitute},
-    abbreviate::{abbreviate, deabbreviate},
-};
-use crate::codec::header::{add_header, parse_header, strip_header, dict_hash};
+use crate::layers::substitute::{substitute, desubstitute};
+use crate::codec::header::{add_header, is_old_format, parse_header, strip_header, dict_hash};
 
 #[derive(Debug)]
 pub struct CompressedOutput {
@@ -28,6 +24,8 @@ impl CompressedOutput {
 pub enum StenoError {
     DictionaryMismatch { expected: String, got: String },
     AlreadyCompressed,
+    /// Compressed by version 1.x, whose format cannot be restored exactly.
+    OldFormat,
 }
 
 impl std::fmt::Display for StenoError {
@@ -36,12 +34,17 @@ impl std::fmt::Display for StenoError {
             StenoError::DictionaryMismatch { expected, got } => write!(
                 f,
                 "Dictionary mismatch: text was compressed with dict={}, current dict={}. \
-                 Run `steno dict update` or reinstall the original pack.",
+                 Install the same dictionary packs that were used to compress it.",
                 expected, got
             ),
             StenoError::AlreadyCompressed => {
                 write!(f, "Text is already compressed by steno. Skipping.")
             }
+            StenoError::OldFormat => write!(
+                f,
+                "This text was compressed by version 1.x, which uses an older format. \
+                 Decompress it with version 1.1.0: cargo install deemuk --version 1.1.0"
+            ),
         }
     }
 }
@@ -59,7 +62,7 @@ impl Codec {
         }
     }
 
-    /// Build a combined dictionary for hashing (core + domain merged).
+    /// Core and domain entries merged. Domain entries win for the same phrase.
     fn combined_dict(&self) -> DictionarySet {
         let mut combined = self.core_dict.clone();
         for (k, v) in &self.domain_dict.entries {
@@ -69,38 +72,27 @@ impl Codec {
         combined
     }
 
-    /// Compress text through all 3 layers. Never fails — returns original on layer error.
+    /// Compress text. `decompress` with the same dictionaries returns exactly `text`.
     pub fn compress(&self, text: &str) -> Result<CompressedOutput, StenoError> {
-        // Detect already-compressed input
-        if parse_header(text).is_some() {
+        if parse_header(text).is_some() || is_old_format(text) {
             return Err(StenoError::AlreadyCompressed);
         }
 
-        let original_len = text.len();
-
-        // Layer 1: structural stripping
-        let stripped = strip(text);
-
-        // Layer 2: pattern substitution (core dict)
-        let substituted = substitute(&stripped, &self.core_dict);
-
-        // Layer 3: domain abbreviation
-        let abbreviated = abbreviate(&substituted, &self.domain_dict);
-
-        // Add header with combined dict hash
         let combined = self.combined_dict();
-        let with_header = add_header(&abbreviated, &combined);
-        let compressed_len = with_header.len();
+        let with_header = add_header(&substitute(text, &combined), &combined);
 
         Ok(CompressedOutput {
+            original_len: text.len(),
+            compressed_len: with_header.len(),
             text: with_header,
-            original_len,
-            compressed_len,
         })
     }
 
-    /// Decompress text. Fails loud if dictionary doesn't match.
+    /// Decompress text. Fails loud if the dictionaries don't match.
     pub fn decompress(&self, text: &str) -> Result<String, StenoError> {
+        if is_old_format(text) {
+            return Err(StenoError::OldFormat);
+        }
         let stored_hash = parse_header(text).ok_or_else(|| StenoError::DictionaryMismatch {
             expected: "unknown".into(),
             got: "no header found — text may not be steno-compressed".into(),
@@ -117,13 +109,7 @@ impl Codec {
             });
         }
 
-        let body = strip_header(text);
-
-        // Reverse layers in opposite order: deabbreviate → desubstitute
-        let deabbreviated = deabbreviate(body, &self.domain_dict);
-        let desubstituted = desubstitute(&deabbreviated, &self.core_dict);
-
-        Ok(desubstituted)
+        Ok(desubstitute(strip_header(text), &combined))
     }
 }
 
@@ -155,7 +141,7 @@ mod tests {
         let original = "in order to succeed, for example, we must act. it is important to note that the following matters.";
         let compressed = codec.compress(original).unwrap();
         let restored = codec.decompress(&compressed.text).unwrap();
-        assert_eq!(restored.trim(), original.trim());
+        assert_eq!(restored, original);
     }
 
     #[test]
@@ -181,6 +167,6 @@ mod tests {
         let original = "hello world this has no matches";
         let compressed = codec.compress(original).unwrap();
         let restored = codec.decompress(&compressed.text).unwrap();
-        assert_eq!(restored.trim(), original.trim());
+        assert_eq!(restored, original);
     }
 }

@@ -17,19 +17,17 @@ pub struct StenoServer;
 #[tool_router(server_handler)]
 impl StenoServer {
     /// Compress text to reduce LLM token usage.
-    /// Returns steno-compressed text with a dictionary header for guaranteed round-trip fidelity.
-    /// Savings typically 20–70% depending on how much verbose phrasing the text contains.
-    #[tool(description = "Compress text to reduce LLM token usage. Returns compressed text with a steno header. Savings typically 20-70%.")]
+    /// Returns steno-compressed text with a dictionary header so steno_decompress can restore it exactly.
+    /// Savings depend on how much verbose phrasing the text contains.
+    #[tool(description = "Compress text to reduce LLM token usage. Returns compressed text with a steno header. Only text with many common filler phrases gets noticeably shorter; use steno_stats to check first.")]
     fn steno_compress(
         &self,
         Parameters(TextInput { text }): Parameters<TextInput>,
     ) -> String {
         let codec = build_codec();
         match codec.compress(&text) {
-            Ok(out) => format!(
-                "{}\n\n<!-- steno: {:.1}% saved ({} → {} bytes) -->",
-                out.text, out.ratio(), out.original_len, out.compressed_len
-            ),
+            // Nothing may be added here: steno_decompress has to return the exact original.
+            Ok(out) => out.text,
             Err(e) => format!("steno error: {}", e),
         }
     }
