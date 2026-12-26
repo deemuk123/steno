@@ -1,10 +1,18 @@
 use std::path::PathBuf;
 
-/// Returns the platform-appropriate steno config directory.
+/// Environment variable that replaces the config directory. Useful for tests,
+/// benchmarks and trying packs without touching your real setup.
+pub const CONFIG_DIR_VAR: &str = "STENO_CONFIG_DIR";
+
+/// Returns the steno config directory: `STENO_CONFIG_DIR` if it is set,
+/// otherwise the platform's usual place.
 /// - Windows: %APPDATA%\steno
 /// - Linux:   ~/.config/steno
 /// - macOS:   ~/Library/Application Support/steno
 pub fn config_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os(CONFIG_DIR_VAR).filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("steno")

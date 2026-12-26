@@ -8,7 +8,9 @@
 - `stats` and `gain` show growth as a negative saving. They used to show 0%.
 - Messages name the installed command, `deemuk`. They used to tell you to run `steno`, which is not installed.
 - `dict remove` refuses names that point outside the packs folder.
-- Output piped into a program that stops reading early (`| head`) ends quietly.
+- Output piped into a program that stops reading early (`| head`) ends quietly, for every command.
+- `dict add` accepts only file names ending in `.toml` and refuses to overwrite an installed pack. It used to report "Installed" for files that were never loaded, and to replace a pack of the same file name without warning.
+- A compress run whose output could not be written is no longer counted in `gain`.
 - The MCP server reports its own name and version, and a failing tool is marked as an error.
 - **`decompress` now returns the exact original text.** It used to lose capital letters, trailing spaces and repeated blank lines, and to expand codes inside other words ("The" could come back as "temperaturehe").
 - `steno_compress` (MCP) no longer appends a statistics comment, which ended up in the restored text.
@@ -16,10 +18,13 @@
 
 ### Changed
 
-- **Breaking:** the compressed format is now `v2`. Text compressed by 1.x must be decompressed with 1.1.0; newer versions stop with an error that says so.
+- **Breaking:** the compressed format is now `v2`. Text compressed by 1.x must be decompressed with the 1.x version that wrote it; newer versions stop with an error that says so.
 - **Breaking:** `StenoError` has two new variants, `OldFormat` and `NotCompressed`.
 - **Breaking:** `GainStats::bytes_saved` returns `i64`, so it can be negative.
-- `stats` prints to standard output and says that it counts bytes, not tokens.
+- `stats` prints to standard output, shows the difference in bytes, and says that it counts bytes, not tokens.
+- New: the `STENO_CONFIG_DIR` environment variable replaces the config folder.
+- New: `bench/tokens.py --pack FILE` measures your own pack.
+- Warnings about unreadable packs start with `warning:` instead of `steno:`.
 - The README, crate description and help text no longer claim token savings. The README now carries a token table produced by `bench/tokens.py`, including the cases that get worse.
 - Removed launch drafts, planning notes and an HTML report whose figures were never measured in tokens.
 - The published crate no longer contains local build settings or repository housekeeping files.
@@ -30,7 +35,7 @@
 
 ### Added
 
-- **Core dictionary expansion** — `dictionaries/core/universal.toml` grew from 20 to ~210 entries across 8 labeled categories: LLM reasoning/hedging, verbose filler (AI-speak), transition language, causal connectives, temporal phrases, discourse markers, technical prose, and conversation meta. Expected prose savings improve from 25–40% toward 45–55%.
+- **Core dictionary expansion** — `dictionaries/core/universal.toml` grew from 20 to ~210 entries across 8 labeled categories: LLM reasoning/hedging, verbose filler (AI-speak), transition language, causal connectives, temporal phrases, discourse markers, technical prose, and conversation meta. Expected prose savings improve from 25–40% toward 45–55%. *(Note added in 2.0.0: these figures were never measured in tokens. Measured results are in the README.)*
 - **Collision-safe `suggest_code()`** — `deemuk suggest` and `deemuk suggest --add` now detect code conflicts. When a generated code is already taken (e.g., both "machine learning model" and "maximum likelihood method" would produce `mlm`), the second gets `mlm2`, the third `mlm3`, and so on up to `mlm9`. Renamed codes are annotated in output: `[renamed: mlm → mlm2]`. No more silent overwrite of personal.toml entries.
 - **Test coverage** — 4 new tests for `suggest_code()` collision handling (50 total, up from 46).
 

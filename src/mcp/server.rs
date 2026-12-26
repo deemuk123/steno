@@ -47,7 +47,7 @@ impl StenoServer {
     }
 
     #[tool(
-        description = "Report what steno_compress would do to a text without changing it: original size, shortened size and the difference, in bytes (not tokens). A negative percentage means the output would be larger."
+        description = "Report what steno_compress would do to a text without changing it: original size, shortened size and the difference, in bytes (not tokens). A negative saving means the output would be larger."
     )]
     fn steno_stats(
         &self,
@@ -57,10 +57,10 @@ impl StenoServer {
             .compress(&text)
             .map(|out| {
                 format!(
-                    "original:   {} bytes\ncompressed: {} bytes\nsaved:      {:.1}% (bytes, not tokens)",
+                    "original:   {} bytes\ncompressed: {} bytes\nsaved:      {}",
                     out.original_len,
                     out.compressed_len,
-                    out.ratio()
+                    out.saved_text()
                 )
             })
             .map_err(|e| e.to_string())
@@ -101,4 +101,17 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     service.waiting().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_server_reports_its_own_name_and_version() {
+        let info = StenoServer.get_info();
+        assert_eq!(info.server_info.name, env!("CARGO_PKG_NAME"));
+        assert_eq!(info.server_info.version, env!("CARGO_PKG_VERSION"));
+        assert!(info.capabilities.tools.is_some());
+    }
 }

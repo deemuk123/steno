@@ -15,16 +15,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Pinned, so a new Rust release cannot fail an unrelated pull request
+      # with a new lint. Raise it on purpose.
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.100"
           components: rustfmt, clippy
 
       - name: Check formatting
         run: cargo fmt --check
 
       - name: Run clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
   test:
     name: Test on ${{ matrix.os }}
@@ -41,7 +44,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Run tests
-        run: cargo test
+        run: cargo test --locked
 
   build:
     name: Build ${{ matrix.target }}
@@ -68,7 +71,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
 
       - name: Upload binary
         uses: actions/upload-artifact@v4

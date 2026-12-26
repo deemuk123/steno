@@ -20,7 +20,7 @@ pub fn build_codec() -> Codec {
                     domain.entries.insert(k, v);
                 }
             }
-            Err(e) => eprintln!("steno: skipping personal dict — {}", e),
+            Err(e) => eprintln!("warning: skipping personal dictionary — {}", e),
         }
     }
 
