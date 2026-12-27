@@ -21,7 +21,14 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "io-std", "macros"
 rmcp = { version = "1", features = ["server", "transport-io", "macros"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-bpe-openai = "0.3"
+bpe-openai = { version = "0.3", optional = true }
+
+[features]
+default = ["o200k"]
+# The built-in o200k_base token counter. It adds a 32 MB dictionary to the
+# program. The command-line program needs it; a library user who passes their
+# own counter to `pack_with` can turn it off.
+o200k = ["dep:bpe-openai"]
 
 [lib]
 name = "steno"
@@ -30,3 +37,8 @@ path = "src/lib.rs"
 [[bin]]
 name = "deemuk"
 path = "src/main.rs"
+required-features = ["o200k"]
+
+[[test]]
+name = "cli_pack"
+required-features = ["o200k"]

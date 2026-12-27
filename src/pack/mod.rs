@@ -2,7 +2,8 @@
 //! legend at the top, and keep the result only if a real tokenizer says it is
 //! smaller. [`unpack`] restores the original byte for byte.
 //!
-//! ```
+#![cfg_attr(feature = "o200k", doc = "```")]
+#![cfg_attr(not(feature = "o200k"), doc = "```ignore")]
 //! use steno::pack::{pack, unpack, PackOptions};
 //!
 //! let listing: String = (0..40)
@@ -30,8 +31,10 @@ mod format;
 mod mine;
 mod tokens;
 
-pub use format::{unpack, UnpackError, MAGIC, MARKERS};
-pub use tokens::{O200k, TokenCounter};
+pub use format::{unpack, unpack_with_limit, UnpackError, MAGIC, MARKERS, UNPACK_LIMIT};
+#[cfg(feature = "o200k")]
+pub use tokens::O200k;
+pub use tokens::TokenCounter;
 
 use format::Seg;
 use std::cmp::Reverse;
@@ -49,9 +52,24 @@ const MIN_VALUE_TOKENS: usize = 4;
 const WORK_BUDGET: usize = 6 << 20;
 /// Upper bound on how many candidates are looked at.
 const MAX_EVALUATIONS: usize = 4000;
+/// Upper bound on how many candidates are scored with the tokenizer. When
+/// mining finds more, the ones with the largest possible saving are kept.
+const MAX_SCORED: usize = 8192;
+/// Upper bound on the text searched for candidates while choosing aliases, in
+/// bytes. Like [`WORK_BUDGET`] it is an amount of work, not a time limit.
+const SCAN_BUDGET: usize = 192 << 20;
 
 /// Settings for [`pack`]. The defaults are meant for text a model will read.
+///
+/// Start from [`PackOptions::default`] and change the fields you need; more
+/// settings may be added later.
+///
+/// ```
+/// let mut options = steno::pack::PackOptions::default();
+/// options.checksum = true;
+/// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PackOptions {
     /// Most aliases a legend may have.
     pub max_aliases: usize,
@@ -87,7 +105,7 @@ impl Default for PackOptions {
             max_input_bytes: 1 << 20,
             min_saving_tokens: 16,
             min_saving_permille: 50,
-            min_alias_gain: 4,
+            min_alias_gain: 12,
             first_alias: 1,
             note: true,
             checksum: false,
@@ -95,8 +113,9 @@ impl Default for PackOptions {
     }
 }
 
-/// Why an input came back unchanged.
+/// Why nothing was aliased.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Skipped {
     /// Shorter than [`PackOptions::min_input_bytes`].
     TooSmall,
@@ -108,10 +127,14 @@ pub enum Skipped {
     NothingToAlias,
     /// A packed form was built but did not beat the original by the margin.
     NotSmallerEnough,
+    /// A packed form was built but did not restore to the input, so it was
+    /// thrown away. This is a bug in steno; the input is still returned intact.
+    SelfCheckFailed,
 }
 
 /// One legend entry of a packed text.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Alias {
     /// Its number in the legend.
     pub number: usize,
@@ -130,23 +153,32 @@ pub struct Tokens {
     pub after: usize,
 }
 
-/// What [`pack`] returns.
+/// What [`pack`] returns. One of three things happened:
+///
+/// - The text was packed: `changed` is true and `skipped` is `None`.
+/// - The text was left alone: `changed` is false and `skipped` says why.
+/// - The text itself begins with a steno header, so it was wrapped in a `raw`
+///   header to keep it restorable: `changed` is true, `skipped` says why
+///   nothing was aliased, and `text` is a few tokens larger than the input.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Packed {
-    /// The text to use: the packed form, or the input as it was.
+    /// The text to use: the packed form, the wrapped form, or the input as it was.
     pub text: String,
-    /// True if `text` differs from the input.
+    /// True if `text` differs from the input. Then [`unpack`] is needed to get
+    /// the input back.
     pub changed: bool,
     /// Token counts, when the packer got far enough to count. Inputs that
     /// are skipped early are not counted, so that skipping costs no time.
     pub tokens: Option<Tokens>,
     /// Legend entries, in order. Empty when nothing was aliased.
     pub aliases: Vec<Alias>,
-    /// Set when the input was left alone, with the reason.
+    /// Set when nothing was aliased, with the reason.
     pub skipped: Option<Skipped>,
 }
 
 /// Packs `input`, counting tokens with `o200k_base`.
+#[cfg(feature = "o200k")]
 pub fn pack(input: &str, options: &PackOptions) -> Packed {
     pack_with(input, options, &O200k)
 }
@@ -163,7 +195,7 @@ pub fn pack_with(input: &str, options: &PackOptions, counter: &dyn TokenCounter)
 
     match attempt {
         Ok(packed) => packed,
-        Err((reason, tokens)) => unchanged(input, options, reason, tokens),
+        Err((reason, tokens)) => unchanged(input, options, counter, reason, tokens),
     }
 }
 
@@ -173,15 +205,21 @@ pub fn pack_with(input: &str, options: &PackOptions, counter: &dyn TokenCounter)
 fn unchanged(
     input: &str,
     options: &PackOptions,
+    counter: &dyn TokenCounter,
     reason: Skipped,
     counted: Option<usize>,
 ) -> Packed {
-    if input.starts_with(MAGIC) {
+    if format::looks_packed(input) {
         let sum = options.checksum.then(|| format::checksum(input));
+        let text = format::render_raw(input, sum.as_deref());
+        let tokens = Tokens {
+            before: counted.unwrap_or_else(|| counter.count(input)),
+            after: counter.count(&text),
+        };
         return Packed {
-            text: format::render_raw(input, sum.as_deref()),
+            text,
             changed: true,
-            tokens: None,
+            tokens: Some(tokens),
             aliases: Vec::new(),
             skipped: Some(reason),
         };
@@ -199,6 +237,8 @@ fn unchanged(
 }
 
 struct Line<'a> {
+    /// Bytes of the original line.
+    len: usize,
     segs: Vec<Seg<'a>>,
     /// Tokens of the rendered line with its line break; counted on first use.
     tokens: Option<usize>,
@@ -214,7 +254,7 @@ struct Scored<'a> {
 /// Characters an alias may directly follow.
 const BEFORE: &str = "/\\\"'([{<=:,;|`";
 /// Characters that may directly follow an alias.
-const AFTER: &str = "/\\\"')]}>=:,;|`";
+const AFTER: &str = "/\\\"')]}>=:,;|`#?";
 
 /// Builds the packed form, or says why not, with the input's token count if
 /// it was needed along the way.
@@ -232,17 +272,23 @@ fn build(
     // Before the tokenizer is touched (loading it takes tens of milliseconds),
     // drop what cannot pay even if every three bytes were a token, and stop if
     // what is left could not reach the required saving. Most inputs end here.
-    let min_gain = options.min_alias_gain as i64;
-    let candidates: Vec<mine::Candidate<'_>> = mine::mine(input)
+    let min_gain = i64::try_from(options.min_alias_gain).unwrap_or(i64::MAX);
+    let min_saving = i64::try_from(options.min_saving_tokens).unwrap_or(i64::MAX);
+    let at_best = |c: &mine::Candidate<'_>| estimate(i64::from(c.count), generous_tokens(c.text));
+    let mut candidates: Vec<mine::Candidate<'_>> = mine::mine(input)
         .into_iter()
-        .filter(|c| estimate(i64::from(c.count), generous_tokens(c.text)) >= min_gain)
+        .filter(|c| at_best(c) >= min_gain)
         .collect();
     let best_case: i64 = candidates
         .iter()
-        .map(|c| estimate(i64::from(c.count), generous_tokens(c.text)))
-        .sum();
-    if best_case < options.min_saving_tokens as i64 {
+        .map(at_best)
+        .fold(0i64, i64::saturating_add);
+    if best_case < min_saving {
         return Err((Skipped::NothingToAlias, None));
+    }
+    if candidates.len() > MAX_SCORED {
+        candidates.sort_by(|a, b| at_best(b).cmp(&at_best(a)).then(a.text.cmp(b.text)));
+        candidates.truncate(MAX_SCORED);
     }
 
     // Score candidates by the tokens they would save if every mined
@@ -251,7 +297,16 @@ fn build(
     let mut scored: Vec<Scored<'_>> = Vec::new();
     let mut heap: BinaryHeap<(i64, Reverse<usize>)> = BinaryHeap::new();
     for candidate in candidates {
-        let tokens = counter.count(candidate.text);
+        // Count the value the way it stands in the text: a word after a space
+        // is often one token where the bare word is two.
+        let at = candidate.text.as_ptr() as usize - input.as_ptr() as usize;
+        let in_place = match at.checked_sub(1) {
+            Some(before) if input.as_bytes()[before] == b' ' => {
+                &input[before..at + candidate.text.len()]
+            }
+            _ => candidate.text,
+        };
+        let tokens = counter.count(in_place);
         if tokens < MIN_VALUE_TOKENS {
             continue;
         }
@@ -274,6 +329,7 @@ fn build(
     let mut lines: Vec<Line<'_>> = input
         .split('\n')
         .map(|line| Line {
+            len: line.len(),
             segs: if line.is_empty() {
                 Vec::new()
             } else {
@@ -286,24 +342,49 @@ fn build(
     let mut legend: Vec<&str> = Vec::new();
     let mut uses: Vec<usize> = Vec::new();
     let mut work = 0usize;
+    let mut scanned = 0usize;
     let mut evaluations = 0usize;
     let mut scratch = String::new();
+    // Where each line starts in the input, and for each candidate that has
+    // been looked at, the lines it occurs in.
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(input.match_indices('\n').map(|(at, _)| at + 1))
+        .collect();
+    let mut found_in: Vec<Option<Vec<u32>>> = vec![None; scored.len()];
 
     while let Some((claimed, Reverse(index))) = heap.pop() {
         if legend.len() >= options.max_aliases
             || work > WORK_BUDGET
+            || scanned > SCAN_BUDGET
             || evaluations >= MAX_EVALUATIONS
         {
             break;
         }
         evaluations += 1;
         let candidate = &scored[index];
+        if legend.iter().any(|value| look_alike(value, candidate.text)) {
+            continue;
+        }
+
+        let in_lines = found_in[index].get_or_insert_with(|| {
+            scanned += input.len();
+            let mut in_lines: Vec<u32> = Vec::new();
+            for (at, _) in input.match_indices(candidate.text) {
+                let line = (line_starts.partition_point(|&start| start <= at) - 1) as u32;
+                if in_lines.last() != Some(&line) {
+                    in_lines.push(line);
+                }
+            }
+            in_lines
+        });
 
         // Earlier aliases may have taken some of this candidate's occurrences.
-        let occurrences: usize = lines
-            .iter()
-            .map(|line| count_in(&line.segs, candidate))
-            .sum();
+        let mut occurrences = 0usize;
+        for &at in in_lines.iter() {
+            let line = &lines[at as usize];
+            scanned += line.len;
+            occurrences += count_in(&line.segs, candidate);
+        }
         if occurrences < 2 {
             continue;
         }
@@ -315,15 +396,14 @@ fn build(
             heap.push((gain, Reverse(index)));
             continue;
         }
-        if legend.iter().any(|value| look_alike(value, candidate.text)) {
-            continue;
-        }
 
         // Real cost: re-count every line the alias would change.
         let alias = first_alias + legend.len();
         let mut delta = 0i64;
         let mut changed: Vec<(usize, Vec<Seg<'_>>, usize)> = Vec::new();
-        for (at, line) in lines.iter_mut().enumerate() {
+        for &at in in_lines.iter() {
+            let at = at as usize;
+            let line = &mut lines[at];
             if count_in(&line.segs, candidate) == 0 {
                 continue;
             }
@@ -343,7 +423,7 @@ fn build(
         scratch.clear();
         format::render_legend_line(&mut scratch, marker, alias, candidate.text);
         let legend_cost = counter.count(&scratch) as i64;
-        if delta + legend_cost > -min_gain {
+        if (delta + legend_cost).saturating_add(min_gain) > 0 {
             continue;
         }
 
@@ -372,21 +452,23 @@ fn build(
 
     let tokens_before = counter.count(input);
     let tokens_after = counter.count(&text);
-    let needed = options
-        .min_saving_tokens
-        .max((tokens_before * options.min_saving_permille).div_ceil(1000));
-    if tokens_after + needed > tokens_before {
+    let needed = options.min_saving_tokens.max(
+        tokens_before
+            .saturating_mul(options.min_saving_permille)
+            .div_ceil(1000),
+    );
+    if tokens_after.saturating_add(needed) > tokens_before {
         return Err((Skipped::NotSmallerEnough, Some(tokens_before)));
     }
 
     // The promise is exactness, so check it on this very output.
-    let restored = unpack(&text);
+    let restored = unpack_with_limit(&text, input.len());
     if restored.as_deref() != Ok(input) {
         debug_assert!(
             false,
             "pack produced text that does not restore: {restored:?}"
         );
-        return Err((Skipped::NotSmallerEnough, Some(tokens_before)));
+        return Err((Skipped::SelfCheckFailed, Some(tokens_before)));
     }
 
     Ok(Packed {
@@ -441,6 +523,8 @@ fn count_line(
 /// start of the line, a space, a path separator, a quote, an opening bracket
 /// or one of `= : , ; |`, and before the matching set on the other side. So an
 /// alias never swallows part of a word, a dotted name or a version number.
+/// It also never cuts through digits joined by `:`, `,` or `/`, so a time, a
+/// date, a grouped number or a hardware address stays in one piece.
 fn occurrences<'t>(text: &'t str, candidate: &'t Scored<'_>) -> impl Iterator<Item = usize> + 't {
     let pattern = candidate.text;
     let mut from = 0usize;
@@ -457,7 +541,7 @@ fn occurrences<'t>(text: &'t str, candidate: &'t Scored<'_>) -> impl Iterator<It
                 .chars()
                 .next()
                 .is_none_or(|c| c.is_whitespace() || AFTER.contains(c));
-            if clear_before && clear_after {
+            if clear_before && clear_after && !cuts_a_number(text, at, end) {
                 from = end;
                 return Some(at);
             }
@@ -465,6 +549,21 @@ fn occurrences<'t>(text: &'t str, candidate: &'t Scored<'_>) -> impl Iterator<It
         }
         None
     })
+}
+
+/// True if taking `text[at..end]` out would split digits that a `:`, `,` or
+/// `/` joins, as in `10:42:02`, `1,048,576` or `12/26/2026`.
+fn cuts_a_number(text: &str, at: usize, end: usize) -> bool {
+    let joins = |c: u8| matches!(c, b':' | b',' | b'/');
+    let bytes = text.as_bytes();
+    let digit = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_digit);
+    let join = |i: usize| bytes.get(i).is_some_and(|&c| joins(c));
+    // "10:" + "42 ..." or "10" + ":42 ..."
+    let at_start = (at >= 2 && digit(at - 2) && join(at - 1) && digit(at))
+        || (at >= 1 && digit(at - 1) && join(at) && digit(at + 1));
+    // "... 10" + ":42"
+    let at_end = end >= 1 && digit(end - 1) && join(end) && digit(end + 1);
+    at_start || at_end
 }
 
 fn count_in(segs: &[Seg<'_>], candidate: &Scored<'_>) -> usize {
@@ -500,10 +599,18 @@ fn replace_in<'a>(segs: &[Seg<'a>], candidate: &Scored<'_>, alias: usize) -> Vec
 }
 
 /// True if two legend values are easy to mix up when reading: they differ in
-/// a single character, or only in a stretch of digits and punctuation (two
-/// versions, two dates or two ids of the same thing). Only the first of such a
-/// pair gets an alias.
+/// a single character, or only in their digits, or only in a stretch of
+/// digits and punctuation (two versions, two dates or two ids of the same
+/// thing). Only the first of such a pair gets an alias.
 fn look_alike(a: &str, b: &str) -> bool {
+    // The same once the numbers are taken out, or one such form is the start
+    // of the other ("/releases/v1.2.3/public/assets", "/releases/v1.2.4/public").
+    let (plain_a, plain_b): (String, String) =
+        (without_digits(a).collect(), without_digits(b).collect());
+    let nested = a.starts_with(b) || b.starts_with(a);
+    if !nested && (plain_a.starts_with(&plain_b) || plain_b.starts_with(&plain_a)) {
+        return true;
+    }
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let shorter = a.len().min(b.len());
     let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
@@ -517,7 +624,20 @@ fn look_alike(a: &str, b: &str) -> bool {
     let (middle_a, middle_b) = (&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix]);
     let window = middle_a.len().max(middle_b.len());
     let no_letters = middle_a.iter().chain(middle_b).all(|c| !c.is_alphabetic());
-    window <= 1 || (window <= 16 && no_letters)
+    // The same letter swapped in two places, as in "GetHi|GetLo" and "SetHi|SetLo".
+    let two_swaps = a.len() == b.len() && a.iter().zip(&b).filter(|(x, y)| x != y).count() <= 2;
+    window <= 1 || (window <= 16 && no_letters) || two_swaps
+}
+
+/// The text with every run of digits replaced by one `0`.
+fn without_digits(text: &str) -> impl Iterator<Item = char> + '_ {
+    let mut in_digits = false;
+    text.chars().filter_map(move |c| {
+        let digit = c.is_ascii_digit();
+        let keep = !(digit && in_digits);
+        in_digits = digit;
+        keep.then_some(if digit { '0' } else { c })
+    })
 }
 
 #[cfg(test)]
@@ -539,7 +659,45 @@ mod tests {
         assert!(look_alike("/home/user/src", "/home/user/srcs"));
         assert!(!look_alike("/home/user/src", "/home/user/src/components"));
         assert!(!look_alike("packages/ui/src", "packages/api/src"));
-        assert!(!look_alike("/srv/releases/a1/app", "/srv/releases/b2/app"));
+        assert!(!look_alike("/srv/releases/a1/app", "/srv/releases/b2x/app"));
+        assert!(look_alike("- go: \"GetHi|GetLo\"", "- go: \"SetHi|SetLo\""));
+        assert!(look_alike(
+            "/srv/app/releases/v1.2.3/public/assets",
+            "/srv/app/releases/v1.2.4/public"
+        ));
+        assert!(!look_alike(
+            "/srv/app1/releases",
+            "/srv/app1/releases/current"
+        ));
+        assert!(look_alike(
+            "/var/data/shard1/replica1/segments",
+            "/var/data/shard2/replica12/segments"
+        ));
+    }
+
+    #[test]
+    fn an_alias_never_cuts_through_joined_digits() {
+        let found = |value: &str, text: &str| {
+            let candidate = Scored {
+                text: value,
+                tokens: 4,
+                starts_at_separator: value.starts_with('/'),
+            };
+            occurrences(text, &candidate).count()
+        };
+        assert_eq!(found("finished at 10", "backup finished at 10:42:02 ok"), 0);
+        assert_eq!(found("finished at 10", "backup finished at 10: ok"), 1);
+        assert_eq!(
+            found("memory available 1", "memory available 1,048,576 kB"),
+            0
+        );
+        assert_eq!(found("run on 12/26", "last run on 12/26/2026 by cron"), 0);
+        assert_eq!(found("/2026 by cron", "last run on 12/26/2026 by cron"), 0);
+        assert_eq!(
+            found("42:02 without errors", "at 10:42:02 without errors"),
+            0
+        );
+        assert_eq!(found("/srv/app", "ls /srv/app/2026 /srv/app"), 2);
     }
 
     #[test]
