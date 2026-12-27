@@ -17,25 +17,25 @@ It prints one table for `pack` on tool output, one for `pack` on prose and code,
 
 ### `corpus/tool-output/`
 
-Real output of ordinary commands, captured once and kept as it was. This is the kind of text `pack` is meant for.
+Output of ordinary commands, captured once. This is the kind of text `pack` is meant for. Where a file was shortened or differs from what the plain command prints, the table says so.
 
-| File | Command |
+| File | What it is |
 |---|---|
-| `cargo-build.txt` | `cargo build` of this repository |
+| `cargo-build.txt` | `cargo build --release` of this repository, with one line added at the end by the capture script (`exit=0 secs=34`) |
 | `cargo-lock.txt` | this repository's `Cargo.lock` |
 | `cargo-metadata.json` | `cargo metadata --format-version 1 --no-deps`, indented |
-| `cargo-test.txt` | `cargo test` of this repository |
+| `cargo-test.txt` | `cargo test --release` of this repository |
 | `cargo-tree.txt` | `cargo tree`, first 200 lines |
 | `dpkg-list.txt` | `dpkg -l` on a Linux build machine |
 | `find-absolute.txt` | `find` with absolute paths over this repository |
 | `find-node-modules.txt` | `find` over a small `node_modules` folder |
-| `git-log-stat.txt` | `git log --stat` of this repository |
+| `git-log-stat.txt` | `git log --stat` of this repository with a short format: abbreviated hash and subject only, no author, date or message body |
 | `git-ls-files.txt` | `git ls-files` of this repository |
-| `grep-absolute.txt` | `grep -rn "fn "` over `src`, absolute paths |
-| `grep-relative.txt` | the same with relative paths |
+| `grep-absolute.txt` | `grep -rn "fn "` over `src`, absolute paths, first 150 lines |
+| `grep-relative.txt` | the same with relative paths, first 150 lines |
 | `pip-list.txt` | `pip list` on a Linux build machine |
 
-Several of these files were in use while the rules of `pack` were being worked out, so the total is not a result on unseen text. The files where nothing is saved stay in. A few lines that named unrelated local software were removed from `dpkg-list.txt` and `pip-list.txt`.
+Several of these files were in use while the rules of `pack` were being worked out, so the total is not a result on unseen text. The tables are measured with `--no-checksum`. The files where nothing is saved stay in. A few lines that named unrelated local software were removed from `dpkg-list.txt` and `pip-list.txt`.
 
 Thirteen files from one machine and one project are a start, not a verdict. Output from other tools and larger projects is welcome: run the script on it and open an issue with the table.
 
