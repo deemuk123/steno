@@ -131,17 +131,17 @@ Text that `pack` left unchanged has no header, and `unpack` prints such text as 
 `pack` only helps if the model reads the packed form, and nobody wants to run a command by hand for every listing. `deemuk init` connects steno to Claude Code through two hooks:
 
 - **After a shell command or a search,** the output is packed if that saves tokens, and the model reads the packed form. Output that would not get smaller is left exactly as it was.
-- **Before any tool runs,** an alias the model copied into the tool's input is written out in full. If the model types `cat §1/main.rs` after reading a packed listing, the command that runs has the real path. Text a tool writes into a file is the one exception: there only the file's path is looked at, because a `§1` in the text may be your own.
+- **Before a tool runs,** an alias the model copied into its input is written out in full. If the model types `cat §1/main.rs` after reading a packed listing, the command that runs has the real path. This is done in shell commands, in the paths and patterns of Claude Code's own file and search tools, and in the prompt handed to a subagent. Everything else stays as the model wrote it: the text a tool writes into a file, because a `§1` there may be your own, and the whole input of any tool steno does not know, such as a tool from an MCP server.
 
 ```bash
 deemuk init            # adds the two hooks to ~/.claude/settings.json
 deemuk init --print    # shows the new settings file without writing it
-deemuk init --project  # this project's .claude/settings.json instead
+deemuk init --project  # .claude/settings.json of the folder you are in instead
 deemuk doctor          # checks the setup and runs the hook on a sample
 deemuk uninstall       # takes the two hooks out again
 ```
 
-`init` changes nothing else in the settings file and keeps a copy of the file as it was next to it (`settings.json.before-steno`). The hooks take effect in the next session. To switch them off without uninstalling, set `STENO_OFF=1` in the environment.
+`init` changes nothing else in the settings file. The first time it changes the file, it keeps a copy of it as it was next to it (`settings.json.before-steno`). A settings file that is a link to a file kept elsewhere stays a link. The hooks take effect in the next session. To switch them off without uninstalling, set `STENO_OFF=1` in the environment.
 
 What to know before you turn it on:
 
@@ -149,10 +149,12 @@ What to know before you turn it on:
 - **Only shell output and search results are packed.** A file the model reads is never packed, because it may edit that file next and an edit needs the exact text. A file printed with `cat` in a shell command is shell output, though, and is packed if it repeats enough.
 - **The output of a failed command is not packed.** Claude Code does not let a hook replace it.
 - **Output over 256 KB is left alone,** and the hook gives up after 10 seconds. Whatever goes wrong inside it, the tool call goes on as if steno were not installed.
-- **Alias numbers go on through a session,** so `§3` means one thing from the first packed result to the last. To do that the hook keeps one small file per session in steno's config folder (`sessions/<session id>.json`) with the aliases it handed out, which are pieces of your tool output such as path prefixes. Files older than 14 days are removed, `uninstall` removes all of them, and nothing leaves your machine.
-- **A shell command is a command, whatever it holds.** If a command writes a file itself (`echo "see §1" > notes.txt`) and `§1` is an alias of the session, it is written out like any other.
+- **A command can be stopped.** An alias stands for text from tool output, and a shell does not read every character as plain text. If that text has a space, a quote, a `$` or the like, writing it into a command would change what the command does: a folder named `Application Support` turns one argument into two, and a file name with `$(...)` in it would run as code. steno then stops the command before it runs and tells the model which alias it was and what it stands for, so that the model sends the command again with the text written out and quoted. The same happens for `§1;2`, which is one word in packed text and two commands in a shell. Nothing else is ever stopped.
+- **Alias numbers go on through a session and none is used twice,** so `§3` means one thing from the first packed result to the last. To do that the hook keeps one small file per session in steno's config folder (`sessions/<session id>.json`) with the aliases it handed out, which are pieces of your tool output such as path prefixes. A session file holds the newest 5,000 aliases; older ones are no longer written out. Files older than 14 days are removed, and nothing leaves your machine. `uninstall` removes the session files once no steno hooks are left in your user settings or in the folder you run it in. It cannot see hooks you set up in other projects.
+- **A shell command is a command, whatever it holds.** If a command writes a file itself (`echo "see §1" > notes.txt`) and `§1` is an alias of the session, it is written out like any other. To mean the two characters themselves in a command, write `§''1`.
+- **An alias the model writes into a file stays there.** If the model copies `§1` into the text of an edit or of a new file, steno cannot tell it from a `§1` of your own and leaves it. An edit that searches for such text fails, and the model sees that. A new file would hold the short form.
 - **If another hook of yours also rewrites tool input,** Claude Code uses one of the rewrites, not both.
-- **It has been tried, not measured.** In hand-run sessions on Claude Code 2.1.358 the model read a packed listing, opened the right file from it, and a command with an alias in it ran with the full path. Whether models work as well from packed output across many tasks is what the reading test is for.
+- **It has been tried, not measured.** In hand-run sessions on Claude Code 2.1.358 the model read a packed listing, opened the right file from it, and a command with an alias in it ran with the full path. A hook that stops a command was tried there with a test hook: the model received the reason word for word. Whether models work as well from packed output across many tasks is what the reading test is for.
 
 ### As a library
 
