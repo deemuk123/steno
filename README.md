@@ -3,7 +3,7 @@
 Shortens repetitive text before it goes into an LLM, keeps the result only when it really has fewer tokens, and restores the original byte for byte.
 
 > [!IMPORTANT]
-> **What is measured:** on 13 real tool outputs (file listings, search results, a lock file, build and test logs) `pack` gives 11% fewer tokens in total, between 0 and 34% per file, and it never makes a text larger. On prose and source code it changes nothing.
+> **What is measured:** on 13 real tool outputs (file listings, search results, a lock file, build and test logs) `pack` gives 11% fewer tokens in total, between 0 and 34% per file, and it never makes a text larger. Nine short prose and code samples come back unchanged.
 >
 > **What is not measured yet:** whether a model answers as well from packed text as from the original. Until that test is published, treat steno as an experiment.
 
@@ -38,9 +38,12 @@ Four rules hold for every input:
 
 And three rules keep the result readable:
 
-- **An alias stands for a whole unit.** It starts and ends at a space, a path separator, a quote, a bracket or one of `= : , ; |`. It never cuts into a word, a dotted name or a file extension.
-- **Some text is never aliased:** hashes, numbers of six digits or more, text that is mostly digits, and version numbers that stand on their own (`1.0.230`). A version inside a directory name, as in `/usr/lib/python3.11/site-packages`, can be part of an aliased path.
-- **No near twins in the legend.** If two candidates differ in one character, or only in digits, only the first gets an alias.
+- **An alias stands for a whole unit.** It starts and ends at a space, a path separator, a quote, a bracket or one of `= : , ; |` (and may end before `#` or `?`). It never cuts into a word, a dotted name or a file extension, and it never cuts between digits joined by `:`, `,` or `/`, so a time, a date or a number such as `1,048,576` stays in one piece.
+- **Some text is never aliased:** hashes (seven or more hexadecimal characters with a digit and a letter among them), numbers of six digits or more, times of day, text that is mostly digits, and version numbers that stand on their own (`1.0.230`, `^1.0.230`, `serde@1.0.230`). A version inside a directory name, as in `/usr/lib/python3.11/site-packages`, can be part of an aliased path.
+- **No near twins in the legend.** If two candidates differ in one or two characters, or only in their numbers, only the first gets an alias.
+- **A body line never looks like a legend line.** Where the original has `=` right after an aliased text, the body reads `§1;=`, not `§1=`.
+
+These rules are checked by tests, and they are narrower than "nothing a reader could trip over": for example, an alias can end before the `:` of a qualified name such as `fo:text-align`, and a single quote can open inside an alias and close after it.
 
 ## Measured results
 
@@ -51,25 +54,25 @@ Tokens counted with OpenAI's `o200k_base` tokenizer. Header and legend are inclu
 | File | Bytes | After | Change | Tokens | After | Change |
 |---|---:|---:|---:|---:|---:|---:|
 | `cargo-build.txt` | 3,194 | 3,194 | +0.0% | 1,255 | 1,255 | +0.0% |
-| `cargo-lock.txt` | 37,114 | 27,288 | -26.5% | 14,078 | 11,844 | -15.9% |
-| `cargo-metadata.json` | 9,025 | 7,510 | -16.8% | 1,671 | 1,381 | -17.4% |
-| `cargo-test.txt` | 7,377 | 6,295 | -14.7% | 1,967 | 1,785 | -9.3% |
+| `cargo-lock.txt` | 37,114 | 27,497 | -25.9% | 14,078 | 11,870 | -15.7% |
+| `cargo-metadata.json` | 9,025 | 7,582 | -16.0% | 1,671 | 1,414 | -15.4% |
+| `cargo-test.txt` | 7,377 | 6,563 | -11.0% | 1,967 | 1,820 | -7.5% |
 | `cargo-tree.txt` | 8,703 | 8,703 | +0.0% | 3,353 | 3,353 | +0.0% |
 | `dpkg-list.txt` | 19,694 | 19,694 | +0.0% | 4,617 | 4,617 | +0.0% |
 | `find-absolute.txt` | 2,159 | 1,538 | -28.8% | 660 | 526 | -20.3% |
 | `find-node-modules.txt` | 7,495 | 3,976 | -47.0% | 2,049 | 1,357 | -33.8% |
 | `git-log-stat.txt` | 4,755 | 4,755 | +0.0% | 1,236 | 1,236 | +0.0% |
 | `git-ls-files.txt` | 1,139 | 1,139 | +0.0% | 330 | 330 | +0.0% |
-| `grep-absolute.txt` | 13,065 | 10,516 | -19.5% | 3,956 | 3,371 | -14.8% |
-| `grep-relative.txt` | 10,515 | 8,855 | -15.8% | 3,202 | 2,884 | -9.9% |
+| `grep-absolute.txt` | 13,065 | 10,613 | -18.8% | 3,956 | 3,384 | -14.5% |
+| `grep-relative.txt` | 10,515 | 9,044 | -14.0% | 3,202 | 2,916 | -8.9% |
 | `pip-list.txt` | 3,197 | 3,197 | +0.0% | 1,011 | 1,011 | +0.0% |
-| **Total** | 127,432 | 106,660 | -16.3% | 39,385 | 34,950 | -11.3% |
+| **Total** | 127,432 | 107,495 | -15.6% | 39,385 | 35,089 | -10.9% |
 
-Several of these files were in use while the rules were being worked out, so this is not a result on unseen text; run the script on your own output before you trust it. Six of the thirteen files come back unchanged. That is the "never worse" rule at work: package tables, dependency trees and build logs repeat little except version numbers, which steno does not touch.
+The table is measured with `--no-checksum`, which is how text for a model should be packed; the default checksum adds 5 to 8 tokens to each packed file (35,135 tokens in total, 10.8% smaller). Several of these files were in use while the rules were being worked out, so this is not a result on unseen text; run the script on your own output before you trust it. Six of the thirteen files come back unchanged. That is the "never worse" rule at work: package tables, dependency trees and build logs repeat little except version numbers, which steno does not touch.
 
-`pack` on the nine prose and code texts in [`bench/corpus`](bench/corpus): every file comes back unchanged, 4,966 tokens before and after. Prose does not repeat long phrases often enough for a legend to pay for itself.
+`pack` on the nine prose and code texts in [`bench/corpus`](bench/corpus): every file comes back unchanged, 4,966 tokens before and after. Short prose does not repeat long phrases often enough for a legend to pay for itself. That is a result for these nine texts, each under 4 KB, not a rule: a long source file with many repeated lines, or a long document that repeats a phrase, does get packed.
 
-Counted with the older `cl100k_base` tokenizer the tool-output total is 10.8% smaller. The two tokenizers agree closely here, but other model families split text differently, and the "never worse" decision is made with `o200k_base` only.
+Counted with the older `cl100k_base` tokenizer the tool-output total is 10.5% smaller. The totals agree closely, but single files differ by up to 7 points (`find-absolute.txt` is 20.3% smaller with one and 13.2% with the other). Other model families split text differently again, and the "never worse" decision is made with `o200k_base` only.
 
 Reproduce it:
 
@@ -88,9 +91,9 @@ python3 bench/tokens.py your-file.txt  # your own text
 
 ## When not to use steno
 
-- **On prose, chat or source code.** `pack` hands them back unchanged.
-- **On text a model will edit.** An edit needs the exact original text in front of the model.
-- **To store or send files.** `gzip -9` makes each benchmark text 39 to 65% smaller. steno is for text a model reads, not for archives.
+- **On prose or chat.** There is rarely anything to gain, and `pack` hands such text back unchanged.
+- **On text a model will edit, such as source code.** An edit needs the exact original text in front of the model, and `pack` does alias source files that repeat whole lines. Nothing in `pack` tells source code from other text; keep it away from files that will be edited.
+- **To store or send files.** `gzip -9` makes the prose and code texts 39 to 65% smaller and the tool outputs 59 to 90% smaller. steno is for text a model reads, not for archives.
 - **For context you send again and again.** Your provider's prompt caching bills repeated input at a fraction of the normal price, with no change to the text.
 
 ## Install
@@ -114,10 +117,13 @@ deemuk pack --stats listing.txt >/dev/null # token counts and the aliases, on st
 | `--no-checksum` | Leave the checksum out of the header. Saves a few tokens; use it for text that goes straight to a model. |
 | `--no-note` | Leave out the sentence in the header that explains the aliases to the reader. |
 | `--stats` | Print token counts and the legend to stderr. |
+| `unpack --strict` | Fail if the text does not begin with a steno header, instead of printing it as it is. |
 
-By default the header carries a checksum of the original (`sum=` followed by eight hex digits), and `unpack` stops with an error if the packed text was changed after it was written.
+By default the header carries a checksum of the original (`sum=` followed by eight hex digits), and `unpack` stops with an error if the legend or the body was changed after the text was packed.
 
-Text that `pack` left unchanged has no header, and `unpack` prints such text as it is. So `unpack` can always be run on the output of `pack`.
+Text that `pack` left unchanged has no header, and `unpack` prints such text as it is. So `unpack` can always be run on the output of `pack`. The other side of that: if the header line itself is cut off or damaged, `unpack` cannot tell the text was packed and prints it as it is, with a warning when it still looks packed. Use `--strict` where you know the text was packed. A byte-order mark in front of the header, which some Windows editors add, is ignored.
+
+`unpack` restores at most 64 MiB, so that a small crafted file cannot fill the memory.
 
 ### As a library
 
@@ -132,7 +138,7 @@ assert!(packed.changed);
 assert_eq!(unpack(&packed.text).unwrap(), listing);
 ```
 
-`pack_with` takes any `TokenCounter`, so the "never worse" decision can be made with a tokenizer of your choice.
+`pack_with` takes any `TokenCounter`, so the "never worse" decision can be made with a tokenizer of your choice. The built-in `o200k_base` counter is the cargo feature `o200k`, on by default; it adds a 32 MB dictionary to the program, and a library user who brings their own counter can turn it off with `default-features = false`. `unpack_with_limit` sets the size limit of the restored text.
 
 ### The format
 
@@ -148,8 +154,8 @@ assert_eq!(unpack(&packed.text).unwrap(), listing);
 - The legend follows, one alias per line, with numbers that increase from line to line, normally from 1. A value never contains a line break.
 - One empty line ends the legend. The rest is the body, with one line per line of the original.
 - The marker is chosen for each input: a character that occurs nowhere in the original, so the body needs no escaping.
-- If the original continues with a digit or a `;` right after an alias, the encoder writes a `;` after the number and the decoder drops it.
-- `[steno:3 raw]` is a header with no legend and an untouched body. `pack` writes it only for input that itself begins with a steno header, so that such text can still be restored. It is the one case where the output is a few tokens larger than the input.
+- If the original continues with a digit, a `;` or an `=` right after an alias, the encoder writes a `;` after the number and the decoder drops it.
+- `[steno:3 raw]` is a header with no legend and an untouched body. `pack` writes it only for input that itself begins with a steno header, so that such text can still be restored. It is the one case where the output is larger than the input: by 7 tokens, or 15 with a checksum.
 
 ## The older dictionary mode
 
@@ -188,6 +194,8 @@ A pack is a TOML file with a `[meta]` block and an `[entries]` table of `"phrase
 - **The saving depends on the input.** Text without long repeats comes back unchanged.
 - **`pack` works line by line.** A repeat that spans a line break is not found, and an alias value is at most 400 bytes.
 - **Inputs over 1 MiB are returned unchanged.**
+- **The work is capped, not the time.** `pack` stops searching after a fixed amount of work, so the same input gives the same output on any machine. Typical tool output of a few hundred kilobytes takes well under a second. A text near 1 MiB takes about a second, and a few seconds if it is mostly long runs of one character such as `-----`, which the tokenizer is slow on. Very long single lines, such as minified JSON, are searched less deeply.
+- **Windows PowerShell 5.1** re-encodes piped text, which damages the marker character. Use files (`deemuk pack in.txt > out.txt` from `cmd`, or PowerShell 7).
 - **UTF-8 text only.** Binary files are refused.
 - **The dictionary mode** has limits of its own: restoring needs the same dictionaries that were installed when the text was compressed, there is no integrity check, and text compressed by 1.x has to be decompressed by the version that wrote it.
 

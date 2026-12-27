@@ -1,21 +1,16 @@
 # Changelog
 
-## Unreleased
+## [2.0.0] - Unreleased
 
 ### Added
 
 - **`pack` and `unpack`: per-input aliases.** `pack` finds text that repeats inside one input (path prefixes, repeated lines), gives each repeat a short alias and lists the aliases in a legend at the top. The result is kept only if it is at least 5% and 16 tokens smaller, counted with the `o200k_base` tokenizer and with the legend included; otherwise the input is printed unchanged. `unpack` restores the original byte for byte, and `pack` checks that itself before it prints anything packed.
 - The packed format is version 3 (`[steno:3 ...]`). It is self-describing: restoring needs nothing but the packed text. The header can carry a checksum, which the command line adds by default.
-- An alias always stands for a whole unit, and hashes, long numbers and stand-alone version numbers are never aliased.
-- Library: `steno::pack::{pack, pack_with, unpack, PackOptions, TokenCounter}`.
-- `bench/corpus/tool-output`: thirteen real tool outputs. `bench/tokens.py` now measures `pack` on them: 39,385 to 34,950 tokens (-11.3%), with six files unchanged.
-
-### Changed
-
-- The README leads with `pack` and its measured results. The fixed phrase dictionary (`compress`, `decompress`) is described as the older mode and is frozen.
-- The binary is about 34 MB larger, because the tokenizer data is built in.
-
-## [2.0.0] - Unreleased
+- An alias always stands for a whole unit and never cuts through a time, a date or a grouped number. Hashes, long numbers, times and stand-alone version numbers are never aliased.
+- `pack` does a fixed amount of work for an input, so its output does not depend on the machine, and `unpack` restores at most 64 MiB (`unpack_with_limit` for another limit).
+- `unpack --strict` fails on text without a steno header.
+- Library: `steno::pack::{pack, pack_with, unpack, unpack_with_limit, PackOptions, TokenCounter}`. The built-in tokenizer is the cargo feature `o200k`, on by default.
+- `bench/corpus/tool-output`: thirteen real tool outputs. `bench/tokens.py` now measures `pack` on them: 39,385 to 35,089 tokens (-10.9%), with six files unchanged.
 
 ### Fixed
 
@@ -33,6 +28,8 @@
 
 ### Changed
 
+- The README leads with `pack` and its measured results. The fixed phrase dictionary (`compress`, `decompress`) is described as the older mode and is frozen.
+- The binary is about 34 MB larger, because the tokenizer data is built in.
 - **Breaking:** the compressed format is now `v2`. Text compressed by 1.x must be decompressed with the 1.x version that wrote it; newer versions stop with an error that says so.
 - **Breaking:** `StenoError` has two new variants, `OldFormat` and `NotCompressed`.
 - **Breaking:** `GainStats::bytes_saved` returns `i64`, so it can be negative.
