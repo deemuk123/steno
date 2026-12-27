@@ -62,13 +62,13 @@ enum Commands {
     #[command(
         long_about = "Set up a coding assistant to pack long tool output before the model reads it.\n\n\
         Adds two hooks. After a shell command or a search, the output is packed if that \
-        saves tokens. Before a tool runs, an alias the model copied into a command, a path, \
-        a search or a subagent's prompt is written out in full. Text a tool writes into a \
-        file, and the input of tools steno does not know, are never changed. A command is \
-        stopped, and the model told why, when an alias in it stands for text a shell would \
-        not read as plain text.\n\n\
-        Without --copilot the hooks go into Claude Code's settings file. Nothing else in that \
-        file is changed, and the first time a copy of the file as it was is kept next to it. With --copilot \
+        saves tokens. Before a tool runs, a call with an alias the model copied into a \
+        command, a path, a search or a subagent's prompt is stopped once, and the model is told \
+        what the alias stands for. What a tool is given is never rewritten, and the same call \
+        sent again runs as it is. Text a tool writes into a file, and the input of tools steno \
+        does not know, are not looked at.\n\n\
+        Without --copilot the hooks go into Claude Code's settings file. Every other setting \
+        in it is kept, and the first time a copy of the file as it was is kept next to it. With --copilot \
         they go into a hook file of their own for GitHub Copilot CLI."
     )]
     Init {
@@ -183,8 +183,10 @@ fn read_input(file: Option<std::path::PathBuf>) -> Result<String, String> {
     }
 }
 
+/// Ends the program with a message. If nobody reads the message any more,
+/// the exit code still says that something went wrong.
 fn die(msg: impl std::fmt::Display) -> ! {
-    eprintln!("{}: {}", BIN, msg);
+    let _ = writeln!(io::stderr(), "{}: {}", BIN, msg);
     std::process::exit(1);
 }
 

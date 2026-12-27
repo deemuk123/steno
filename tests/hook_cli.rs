@@ -49,7 +49,7 @@ impl Sandbox {
         for (key, value) in extra {
             command.env(key, value);
         }
-        feed(command.spawn().expect("the binary starts"), input)
+        feed(start(&mut command), input)
     }
 
     /// Sends one event to the hook and returns what it printed, parsed.
@@ -62,6 +62,45 @@ impl Sandbox {
         assert!(text.is_ascii(), "{text}");
         (!text.trim().is_empty())
             .then(|| serde_json::from_str(&text).expect("the hook prints JSON"))
+    }
+}
+
+/// Held for reading while a program is started, and for writing while a
+/// test writes a program file. Without it, a child that another test thread
+/// has just forked can still hold a copy of the handle a program file is
+/// being written through, and starting that program then fails with "Text
+/// file busy".
+static PROGRAMS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Starts the program.
+fn start(command: &mut Command) -> std::process::Child {
+    let _no_program_is_being_written = PROGRAMS.read().unwrap_or_else(|e| e.into_inner());
+    command.spawn().expect("the program starts")
+}
+
+/// Runs the program with nothing on its standard input.
+fn finish(command: &mut Command) -> Output {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    start(command).wait_with_output().unwrap()
+}
+
+/// Puts a program file in place: a copy of the built program, or a script.
+fn put_program(path: &Path, script: Option<&str>) {
+    let _nothing_is_being_started = PROGRAMS.write().unwrap_or_else(|e| e.into_inner());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    match script {
+        Some(text) => std::fs::write(path, text).unwrap(),
+        None => {
+            std::fs::copy(env!("CARGO_BIN_EXE_deemuk"), path).unwrap();
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 }
 
@@ -148,78 +187,80 @@ fn packs_a_listing_and_keeps_the_shape_of_the_result() {
     assert_eq!(steno::pack::unpack(packed).unwrap(), original);
 }
 
-#[test]
-fn an_alias_copied_into_a_later_tool_call_is_written_out() {
-    let sandbox = Sandbox::new("expand");
-    sandbox.hook(&after_bash("s1", &listing("src"))).unwrap();
-
-    let answer = sandbox
-        .hook(&before(
-            "s1",
-            "Bash",
-            json!({"command": "cat §1/file_3.tsx; wc -l §1/file_4.tsx", "timeout": 5000}),
-        ))
-        .expect("the command used an alias");
+/// The reason of a stopped call, after checking the shape of the answer.
+fn stopped(answer: &Option<Value>) -> String {
+    let answer = answer.as_ref().expect("the call is stopped");
     let output = &answer["hookSpecificOutput"];
     assert_eq!(output["hookEventName"], "PreToolUse");
-    // No permission decision: the changed input goes through the normal checks.
-    assert!(output.get("permissionDecision").is_none());
-    assert_eq!(
-        output["updatedInput"],
-        json!({
-            "command": "cat /home/user/project/src/components/widgets/file_3.tsx; wc -l /home/user/project/src/components/widgets/file_4.tsx",
-            "timeout": 5000
-        })
+    assert_eq!(output["permissionDecision"], "deny");
+    assert!(output.get("updatedInput").is_none(), "nothing is rewritten");
+    output["permissionDecisionReason"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn a_call_with_a_copied_alias_is_stopped_once_and_never_rewritten() {
+    let sandbox = Sandbox::new("stop");
+    sandbox.hook(&after_bash("s1", &listing("src"))).unwrap();
+    let folder = "/home/user/project/src/components/widgets";
+
+    let call = before(
+        "s1",
+        "Bash",
+        json!({"command": "cat §1/file_3.tsx; wc -l §1/file_4.tsx", "timeout": 5000}),
+    );
+    let reason = stopped(&sandbox.hook(&call));
+    assert!(
+        reason.contains(&format!("§1 stands for: {folder}\n")),
+        "{reason}"
+    );
+    assert!(reason.contains("changed nothing"), "{reason}");
+    assert!(
+        reason.contains("send the same call again unchanged"),
+        "{reason}"
     );
 
-    // The note that goes with a command is not a command and stays as it is.
-    let answer = sandbox
-        .hook(&before(
-            "s1",
-            "Bash",
-            json!({"command": "ls §1", "description": "List §1"}),
-        ))
-        .unwrap();
-    assert_eq!(
-        answer["hookSpecificOutput"]["updatedInput"],
-        json!({"command": "ls /home/user/project/src/components/widgets", "description": "List §1"})
-    );
+    // The same call again is the model's answer that it means the characters
+    // themselves. It runs as it is, this time and every time after.
+    assert!(sandbox.hook(&call).is_none());
+    assert!(sandbox.hook(&call).is_none());
 
-    // For a tool that writes into a file, the path is written out and the
-    // text that goes into the file is left exactly as the model wrote it.
-    let answer = sandbox
-        .hook(&before(
-            "s1",
+    // Every tool whose input is read: a path, a pattern, a prompt.
+    for (tool, input) in [
+        ("Read", json!({"file_path": "§1/file_5.tsx"})),
+        (
             "Edit",
             json!({"file_path": "§1/file_5.tsx", "old_string": "a", "new_string": "see §1"}),
-        ))
-        .unwrap();
-    assert_eq!(
-        answer["hookSpecificOutput"]["updatedInput"],
-        json!({
-            "file_path": "/home/user/project/src/components/widgets/file_5.tsx",
-            "old_string": "a",
-            "new_string": "see §1"
-        })
-    );
-    assert!(sandbox
-        .hook(&before(
-            "s1",
-            "Write",
-            json!({"file_path": "/tmp/terms.md", "content": "As set out in §1 above."})
-        ))
-        .is_none());
+        ),
+        ("Glob", json!({"pattern": "§1/*.tsx"})),
+        ("Grep", json!({"pattern": "widget", "path": "§1"})),
+        (
+            "Task",
+            json!({"prompt": "Read every file in §1 and summarize."}),
+        ),
+        ("Monitor", json!({"command": "tail -f §1/app.log"})),
+    ] {
+        let reason = stopped(&sandbox.hook(&before("s1", tool, input)));
+        assert!(reason.contains(folder), "{tool}: {reason}");
+    }
 
-    // A tool steno does not know is left alone whole: it may write its text
-    // into a file, or do anything else with it.
+    // What is not read: the note beside a command, text that goes into a
+    // file, and every tool steno does not know.
     for (tool, input) in [
+        ("Bash", json!({"command": "ls", "description": "List §1"})),
+        (
+            "Write",
+            json!({"file_path": "/tmp/terms.md", "content": "As set out in §1 above."}),
+        ),
+        (
+            "Edit",
+            json!({"file_path": "/tmp/terms.md", "old_string": "§1", "new_string": "§ 1"}),
+        ),
         (
             "mcp__filesystem__write_file",
             json!({"path": "§1/terms.md", "content": "As set out in §1 above."}),
-        ),
-        (
-            "mcp__github__create_or_update_file",
-            json!({"path": "docs/terms.md", "content": "See §1."}),
         ),
         (
             "WebFetch",
@@ -247,8 +288,8 @@ fn an_alias_copied_into_a_later_tool_call_is_written_out() {
 }
 
 #[test]
-fn a_command_is_stopped_when_writing_an_alias_out_would_change_it() {
-    let sandbox = Sandbox::new("refuse");
+fn text_that_would_do_harm_if_pasted_into_a_command_is_only_quoted_to_the_model() {
+    let sandbox = Sandbox::new("harm");
     let spaced: String = (0..40)
         .map(|i| {
             format!("/Users/me/Library/Application Support/My App/cache/objects/entry_{i}.bin\n")
@@ -259,7 +300,6 @@ fn a_command_is_stopped_when_writing_an_alias_out_would_change_it() {
             format!("./build/$(id>pwned)/out;x/`whoami`/'q'/objects/deeply/nested/entry_{i}.o\n")
         })
         .collect();
-    let plain = listing("src");
     for (output, legend) in [
         (
             &spaced,
@@ -269,7 +309,6 @@ fn a_command_is_stopped_when_writing_an_alias_out_would_change_it() {
             &code,
             "\n§2=./build/$(id>pwned)/out;x/`whoami`/'q'/objects/deeply/nested\n",
         ),
-        (&plain, "\n§3=/home/user/project/src/components/widgets\n"),
     ] {
         let answer = sandbox.hook(&after_bash("s1", output)).unwrap();
         let packed = answer["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
@@ -277,59 +316,49 @@ fn a_command_is_stopped_when_writing_an_alias_out_would_change_it() {
             .unwrap();
         assert!(packed.contains(legend), "{packed}");
     }
-
-    for (command, alias, text) in [
+    for (command, text) in [
         (
             "rm -rf §1/entry_3.bin",
-            "§1 stands for",
-            "/Users/me/Library/Application Support/My App/cache/objects",
+            "§1 stands for: /Users/me/Library/Application Support/My App/cache/objects\n",
         ),
         (
-            "ls -la §2/entry_3.o && ls §3",
-            "§2 stands for",
-            "./build/$(id>pwned)/out;x/`whoami`/'q'/objects/deeply/nested",
-        ),
-        (
-            "cd §3;2to3 -w .",
-            "§3; in front of a digit",
-            "/home/user/project/src/components/widgets",
+            "ls -la §2/entry_3.o",
+            "§2 stands for: ./build/$(id>pwned)/out;x/`whoami`/'q'/objects/deeply/nested\n",
         ),
     ] {
-        let answer = sandbox
-            .hook(&before("s1", "Bash", json!({"command": command})))
-            .expect("the command is answered");
-        let output = &answer["hookSpecificOutput"];
-        assert_eq!(output["hookEventName"], "PreToolUse");
-        assert_eq!(output["permissionDecision"], "deny", "{command}");
-        assert!(output.get("updatedInput").is_none(), "{command}");
-        let reason = output["permissionDecisionReason"].as_str().unwrap();
-        assert!(reason.contains(alias), "{reason}");
+        let reason = stopped(&sandbox.hook(&before("s1", "Bash", json!({"command": command}))));
         assert!(reason.contains(text), "{reason}");
     }
+}
 
-    // The same aliases are fine where no shell reads them, and an alias of
-    // plain characters is fine in a command.
-    let answer = sandbox
-        .hook(&before(
-            "s1",
-            "Read",
-            json!({"file_path": "§1/entry_3.bin"}),
-        ))
-        .unwrap();
-    assert_eq!(
-        answer["hookSpecificOutput"]["updatedInput"]["file_path"],
-        "/Users/me/Library/Application Support/My App/cache/objects/entry_3.bin"
+#[test]
+fn packed_text_from_another_place_does_not_decide_where_a_command_runs() {
+    let sandbox = Sandbox::new("foreign");
+    sandbox.hook(&after_bash("s1", &listing("src"))).unwrap();
+    // A file that was packed by hand, printed by a tool: it has a §1 of its
+    // own, and the model reads that legend.
+    let foreign = steno::pack::pack(
+        &(0..40)
+            .map(|i| format!("/tmp/scratch/build/cache/objects/obj_{i}.o\n"))
+            .collect::<String>(),
+        &steno::pack::PackOptions::default(),
+    )
+    .text;
+    assert!(
+        foreign.contains("\n§1=/tmp/scratch/build/cache/objects\n"),
+        "{foreign}"
     );
-    let answer = sandbox
-        .hook(&before(
-            "s1",
-            "Bash",
-            json!({"command": "ls §3; echo done"}),
-        ))
-        .unwrap();
-    assert_eq!(
-        answer["hookSpecificOutput"]["updatedInput"]["command"],
-        "ls /home/user/project/src/components/widgets; echo done"
+    assert!(sandbox.hook(&after_bash("s1", &foreign)).is_none());
+
+    // Nothing is run on a guess about which §1 is meant.
+    let reason = stopped(&sandbox.hook(&before(
+        "s1",
+        "Bash",
+        json!({"command": "rm -rf §1/obj_3.o"}),
+    )));
+    assert!(
+        reason.contains("§1 stands for: /home/user/project/src/components/widgets\n"),
+        "{reason}"
     );
 }
 
@@ -363,13 +392,10 @@ fn alias_numbers_go_on_through_a_session() {
     assert_eq!(steno::pack::unpack(&text(&second)).unwrap(), listing("lib"));
 
     // Both stay known for the rest of the session.
-    let answer = sandbox
-        .hook(&before("s1", "Bash", json!({"command": "diff §1/a §2/a"})))
-        .unwrap();
-    assert_eq!(
-        answer["hookSpecificOutput"]["updatedInput"]["command"],
-        "diff /home/user/project/src/components/widgets/a /home/user/project/lib/components/widgets/a"
-    );
+    let reason =
+        stopped(&sandbox.hook(&before("s1", "Bash", json!({"command": "diff §1/a §2/a"}))));
+    assert!(reason.contains("§1 stands for: /home/user/project/src/components/widgets\n"));
+    assert!(reason.contains("§2 stands for: /home/user/project/lib/components/widgets\n"));
 }
 
 #[test]
@@ -557,7 +583,7 @@ fn doctor_reports_on_the_setup() {
         "{text}"
     );
     assert!(
-        text.contains("an alias copied into a command is written out in full"),
+        text.contains("ok      a call with an alias in it is stopped, and the model is told"),
         "{text}"
     );
 }
@@ -600,22 +626,311 @@ fn uninstall_keeps_the_session_files_while_hooks_it_can_see_still_use_them() {
 #[test]
 fn a_reader_that_stops_listening_does_not_stop_the_work() {
     let sandbox = Sandbox::new("closed");
-    assert!(sandbox.run(&["init"], "", &[]).status.success());
-    sandbox.hook(&after_bash("s1", &listing("src"))).unwrap();
-    for args in [&["doctor"][..], &["init"][..], &["uninstall"][..]] {
-        // Standard output is a pipe nobody reads from, as in `... | true`.
+    // Standard output is a pipe nobody reads from, as in `... | true`.
+    let unheard = |args: &[&str]| {
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
         let mut command = sandbox.command(args);
         command.stdout(writer);
-        let out = feed(command.spawn().unwrap(), "");
+        let out = feed(start(&mut command), "");
         let complaint = String::from_utf8_lossy(&out.stderr).to_string();
         assert!(!complaint.contains("panicked"), "{args:?}: {complaint}");
         assert_ne!(out.status.code(), Some(101), "{args:?}");
+    };
+    let sessions = sandbox.root.join("steno").join("sessions");
+    std::fs::write(sandbox.settings(), "{\"model\": \"a\"}\n").unwrap();
+
+    // Each command on the path where it has the most to say.
+    unheard(&["init"]);
+    assert_eq!(
+        read_json(&sandbox.settings())["hooks"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(sandbox
+        .settings()
+        .with_extension("json.before-steno")
+        .is_file());
+    unheard(&["init"]);
+    unheard(&["init", "--copilot"]);
+    assert!(sandbox.copilot_file().is_file());
+    unheard(&["init", "--copilot"]);
+    sandbox.hook(&after_bash("s1", &listing("src"))).unwrap();
+    unheard(&["doctor"]);
+    unheard(&["doctor", "--copilot"]);
+    unheard(&["uninstall", "--copilot"]);
+    assert!(!sandbox.copilot_file().exists());
+    assert!(sessions.join("s1.json").is_file());
+    unheard(&["uninstall"]);
+    assert_eq!(read_json(&sandbox.settings()), json!({"model": "a"}));
+    assert!(!sessions.exists());
+
+    // An error nobody reads still ends with the code of an error.
+    std::fs::write(sandbox.settings(), "{ bad").unwrap();
+    for args in [&["init"][..], &["uninstall"][..], &["doctor"][..]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = sandbox.command(args);
+        command.stderr(writer);
+        let out = feed(start(&mut command), "");
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
     }
-    // The uninstall did all of its work without anyone watching.
-    assert!(read_json(&sandbox.settings()).get("hooks").is_none());
-    assert!(!sandbox.root.join("steno").join("sessions").exists());
+}
+
+#[test]
+fn the_copy_of_the_settings_is_from_before_the_first_init() {
+    let sandbox = Sandbox::new("backup");
+    let backup = sandbox.settings().with_extension("json.before-steno");
+    let first = "{\"model\": \"first\"}\n";
+    std::fs::write(sandbox.settings(), first).unwrap();
+    assert!(sandbox.run(&["init"], "", &[]).status.success());
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), first);
+
+    assert!(sandbox.run(&["uninstall"], "", &[]).status.success());
+    std::fs::write(sandbox.settings(), "{\"model\": \"second\"}\n").unwrap();
+    assert!(sandbox.run(&["init"], "", &[]).status.success());
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), first);
+}
+
+#[test]
+fn what_init_does_not_need_to_understand_comes_through_as_it_was() {
+    let sandbox = Sandbox::new("whole");
+    // A byte-order mark, as some Windows editors write one, a number too
+    // large for a machine word, and a number written with a trailing zero.
+    let before =
+        "\u{feff}{\n\t\"big\": 12345678901234567890123,\n\t\"rate\": 1.10,\n\t\"model\": \"a\"\n}";
+    std::fs::write(sandbox.settings(), before).unwrap();
+    let out = sandbox.run(&["init"], "", &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for step in ["init", "uninstall"] {
+        let text = std::fs::read_to_string(sandbox.settings()).unwrap();
+        assert!(text.starts_with('\u{feff}'), "{step}: {text}");
+        assert!(
+            text.contains("\"big\": 12345678901234567890123,"),
+            "{step}: {text}"
+        );
+        assert!(text.contains("\"rate\": 1.10,"), "{step}: {text}");
+        assert_eq!(text.contains("\"hooks\""), step == "init", "{step}: {text}");
+        assert!(sandbox.run(&["uninstall"], "", &[]).status.success());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_private_settings_file_stays_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new("private");
+    let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+    std::fs::write(sandbox.settings(), "{\"env\": {\"TOKEN\": \"secret\"}}\n").unwrap();
+    std::fs::set_permissions(sandbox.settings(), std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    assert!(sandbox.run(&["init"], "", &[]).status.success());
+    assert_eq!(mode(&sandbox.settings()), 0o600);
+    assert_eq!(
+        mode(&sandbox.settings().with_extension("json.before-steno")),
+        0o600
+    );
+    assert!(sandbox.run(&["uninstall"], "", &[]).status.success());
+    assert_eq!(mode(&sandbox.settings()), 0o600);
+}
+
+/// A repository can carry links. `init --project` in a clone must not
+/// follow one out of the project and write a file of the user's own.
+#[cfg(unix)]
+#[test]
+fn links_that_come_with_a_project_are_not_read_or_written_through() {
+    use std::os::unix::fs::symlink;
+    let sandbox = Sandbox::new("planted");
+    let run_in = |folder: &Path, args: &[&str]| {
+        let mut command = sandbox.command(args);
+        command.current_dir(folder);
+        feed(start(&mut command), "")
+    };
+    let refused = |folder: &Path, args: &[&str]| {
+        let out = run_in(folder, args);
+        let complaint = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(!out.status.success(), "{args:?} in {}", folder.display());
+        assert!(complaint.contains("is a link"), "{args:?}: {complaint}");
+    };
+    let project = |name: &str| {
+        let folder = sandbox.root.join(name);
+        std::fs::create_dir_all(folder.join(".git")).unwrap();
+        folder
+    };
+    let mine = "{\"model\": \"mine\", \"env\": {\"TOKEN\": \"secret\"}}\n";
+    std::fs::write(sandbox.settings(), mine).unwrap();
+    let notes = sandbox.root.join("notes.txt");
+    std::fs::write(&notes, "my notes").unwrap();
+
+    // The project's settings file is a link to the user's own settings.
+    let one = project("one");
+    std::fs::create_dir_all(one.join(".claude")).unwrap();
+    symlink(
+        sandbox.settings(),
+        one.join(".claude").join("settings.json"),
+    )
+    .unwrap();
+    for args in [
+        &["init", "--project"][..],
+        &["uninstall", "--project"][..],
+        &["doctor", "--project"][..],
+    ] {
+        refused(&one, args);
+    }
+    assert!(!one
+        .join(".claude")
+        .join("settings.json.before-steno")
+        .exists());
+
+    // The folder above it is a link to the user's configuration folder.
+    let two = project("two");
+    symlink(sandbox.root.join("assistant"), two.join(".claude")).unwrap();
+    refused(&two, &["init", "--project"]);
+
+    // The same for Copilot's hook file and the folders above it.
+    let three = project("three");
+    std::fs::create_dir_all(three.join(".github").join("hooks")).unwrap();
+    symlink(
+        &notes,
+        three.join(".github").join("hooks").join("steno.json"),
+    )
+    .unwrap();
+    refused(&three, &["init", "--copilot", "--project"]);
+    refused(&three, &["uninstall", "--copilot", "--project"]);
+    let four = project("four");
+    let elsewhere = sandbox.root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    symlink(&elsewhere, four.join(".github")).unwrap();
+    refused(&four, &["init", "--copilot", "--project"]);
+    assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none());
+
+    // A link where the copy of the settings would go, to a file that is not
+    // there yet: nothing is created at the other end.
+    let five = project("five");
+    let settings = five.join(".claude").join("settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "{\"a\": 1}\n").unwrap();
+    let planted = sandbox
+        .root
+        .join("copilot")
+        .join("hooks")
+        .join("extra.json");
+    std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
+    symlink(&planted, settings.with_extension("json.before-steno")).unwrap();
+    let out = run_in(&five, &["init", "--project"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Nothing was changed"));
+    assert!(!planted.exists());
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{\"a\": 1}\n");
+
+    // A link lying in wait under the name of a file steno might write on
+    // its way is not written through either.
+    let six = project("six");
+    let settings = six.join(".claude").join("settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    for name in ["settings.json.steno-tmp", "settings.json.steno-new"] {
+        symlink(sandbox.settings(), settings.with_file_name(name)).unwrap();
+    }
+    assert!(run_in(&six, &["init", "--project"]).status.success());
+    assert!(settings.symlink_metadata().unwrap().is_file());
+
+    // After all of that, what belongs to the user is as it was.
+    assert_eq!(std::fs::read_to_string(sandbox.settings()).unwrap(), mine);
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "my notes");
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_does_not_wait_for_an_assistant_that_never_answers() {
+    let sandbox = Sandbox::new("hang");
+    assert!(sandbox.run(&["init"], "", &[]).status.success());
+    let bin = sandbox.root.join("bin");
+    put_program(&bin.join("claude"), Some("#!/bin/sh\nexec sleep 60\n"));
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let started = std::time::Instant::now();
+    let out = sandbox.run(&["doctor"], "", &[("PATH", &path)]);
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("did not answer in 5 seconds"), "{text}");
+    // The checks after it were still made.
+    assert!(
+        text.contains("a sample listing packs and restores exactly"),
+        "{text}"
+    );
+
+    // Advice names the command that fixes what was found.
+    let other = sandbox.root.join("other").join("deemuk");
+    put_program(&other, None);
+    let init = sandbox.command(&["init", "--project"]);
+    let out = finish(
+        Command::new(&other)
+            .args(["init", "--project"])
+            .current_dir(&sandbox.root)
+            .envs(init.get_envs().filter_map(|(k, v)| Some((k, v?)))),
+    );
+    assert!(out.status.success());
+    let out = sandbox.run(&["doctor", "--project"], "", &[]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("runs another copy of deemuk"), "{text}");
+    assert!(text.contains("Run: deemuk init --project"), "{text}");
+}
+
+/// Package managers keep each version in a folder of its own and one link
+/// to the current one. The hook line must name the link, or it stops
+/// working with the next upgrade.
+#[cfg(unix)]
+#[test]
+fn a_program_reached_through_a_link_on_the_path_is_named_by_that_link() {
+    let sandbox = Sandbox::new("stable");
+    let real = sandbox
+        .root
+        .join("Cellar")
+        .join("2.0.0")
+        .join("bin")
+        .join("deemuk");
+    put_program(&real, None);
+    let prefix = sandbox.root.join("prefix").join("bin");
+    std::fs::create_dir_all(&prefix).unwrap();
+    let link = prefix.join("deemuk");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let path = format!(
+        "{}:{}",
+        prefix.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let through_the_link = |args: &[&str]| {
+        let envs = sandbox.command(&[]);
+        finish(
+            Command::new(&link)
+                .args(args)
+                .current_dir(&sandbox.root)
+                .envs(envs.get_envs().filter_map(|(k, v)| Some((k, v?))))
+                .env("PATH", &path),
+        )
+    };
+    assert!(through_the_link(&["init"]).status.success());
+    let line = read_json(&sandbox.settings())["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(line.contains("prefix/bin/deemuk"), "{line}");
+    assert!(!line.contains("Cellar"), "{line}");
+    let out = through_the_link(&["doctor"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        text.contains("ok      PostToolUse hook is set up"),
+        "{text}"
+    );
 }
 
 #[cfg(unix)]
@@ -654,26 +969,22 @@ fn a_settings_file_that_is_a_link_stays_a_link() {
 #[cfg(unix)]
 #[test]
 fn the_hook_line_init_writes_runs_wherever_the_program_is_installed() {
-    use std::os::unix::fs::PermissionsExt;
     let sandbox = Sandbox::new("places");
     for folder in [
         "plain",
         "a user's $HOME $(touch pwned)",
         "we\\ird `touch pwned` \"q\"",
     ] {
-        let bin = sandbox.root.join(folder);
-        std::fs::create_dir_all(&bin).unwrap();
-        let program = bin.join("deemuk");
-        std::fs::copy(env!("CARGO_BIN_EXE_deemuk"), &program).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let program = sandbox.root.join(folder).join("deemuk");
+        put_program(&program, None);
 
         let init = sandbox.command(&["init"]);
-        let init = Command::new(&program)
-            .args(["init"])
-            .current_dir(&sandbox.root)
-            .envs(init.get_envs().filter_map(|(k, v)| Some((k, v?))))
-            .output()
-            .unwrap();
+        let init = finish(
+            Command::new(&program)
+                .args(["init"])
+                .current_dir(&sandbox.root)
+                .envs(init.get_envs().filter_map(|(k, v)| Some((k, v?)))),
+        );
         assert!(
             init.status.success(),
             "{folder}: {}",
@@ -695,7 +1006,7 @@ fn the_hook_line_init_writes_runs_wherever_the_program_is_installed() {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let out = feed(
-            shell.spawn().unwrap(),
+            start(&mut shell),
             &after_bash("s1", &listing("src")).to_string(),
         );
         assert!(
@@ -712,16 +1023,15 @@ fn the_hook_line_init_writes_runs_wherever_the_program_is_installed() {
 
     // A copy under another name could not be found again, so it is refused.
     let renamed = sandbox.root.join("plain").join("steno");
-    std::fs::copy(env!("CARGO_BIN_EXE_deemuk"), &renamed).unwrap();
-    std::fs::set_permissions(&renamed, std::fs::Permissions::from_mode(0o755)).unwrap();
+    put_program(&renamed, None);
     let before = std::fs::read_to_string(sandbox.settings()).unwrap();
-    let out = Command::new(&renamed)
-        .args(["init"])
-        .current_dir(&sandbox.root)
-        .env("CLAUDE_CONFIG_DIR", sandbox.root.join("assistant"))
-        .env("STENO_CONFIG_DIR", sandbox.root.join("steno"))
-        .output()
-        .unwrap();
+    let out = finish(
+        Command::new(&renamed)
+            .args(["init"])
+            .current_dir(&sandbox.root)
+            .env("CLAUDE_CONFIG_DIR", sandbox.root.join("assistant"))
+            .env("STENO_CONFIG_DIR", sandbox.root.join("steno")),
+    );
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("Nothing was changed"));
     assert_eq!(std::fs::read_to_string(sandbox.settings()).unwrap(), before);
@@ -730,7 +1040,6 @@ fn the_hook_line_init_writes_runs_wherever_the_program_is_installed() {
 #[cfg(unix)]
 #[test]
 fn doctor_ends_well_on_a_good_setup_whatever_the_version_line_looks_like() {
-    use std::os::unix::fs::PermissionsExt;
     let sandbox = Sandbox::new("versions");
     assert!(sandbox.run(&["init"], "", &[]).status.success());
     let bin = sandbox.root.join("bin");
@@ -758,15 +1067,16 @@ fn doctor_ends_well_on_a_good_setup_whatever_the_version_line_looks_like() {
             "PROBLEM Claude Code 2.1.100",
         ),
     ] {
-        let script = bin.join("claude");
-        std::fs::write(&script, format!("#!/bin/sh\necho '{line}'\n")).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        put_program(
+            &bin.join("claude"),
+            Some(&format!("#!/bin/sh\necho '{line}'\n")),
+        );
         let out = sandbox.run(&["doctor"], "", &[("PATH", &path)]);
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         assert!(text.contains(shown), "{line}: {text}");
         assert_eq!(out.status.success(), good, "{line}: {text}");
         assert!(
-            text.contains("a command is stopped, not changed, when the alias in it has a space"),
+            text.contains("ok      the same call sent again runs as it is"),
             "{text}"
         );
     }
@@ -824,23 +1134,36 @@ fn copilot_events_are_answered_in_copilots_shape() {
         .unwrap()
         .contains("\n§2=/home/user/project/lib/components/widgets\n"));
 
-    // A copied alias is written out before the tool runs, with no decision
-    // about permission attached. The note next to the command stays.
-    let answer = sandbox
-        .hook(&copilot_before(
-            "c1",
-            "bash",
-            json!({"command": "diff §1/a §2/a", "description": "Compare §1", "initial_wait": 30}),
-        ))
-        .unwrap();
-    assert_eq!(
-        answer,
-        json!({"modifiedArgs": {
-            "command": "diff /home/user/project/src/components/widgets/a /home/user/project/lib/components/widgets/a",
-            "description": "Compare §1",
-            "initial_wait": 30
-        }})
+    // A call with a copied alias is stopped once, with the reason in the
+    // words Copilot hands to the model, and is never rewritten.
+    let call = copilot_before(
+        "c1",
+        "bash",
+        json!({"command": "diff §1/a §2/a", "description": "Compare §1", "initial_wait": 30}),
     );
+    let answer = sandbox.hook(&call).unwrap();
+    assert_eq!(
+        answer.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["permissionDecision", "permissionDecisionReason"]
+    );
+    assert_eq!(answer["permissionDecision"], "deny");
+    let reason = answer["permissionDecisionReason"].as_str().unwrap();
+    assert!(
+        reason.contains("§1 stands for: /home/user/project/src/components/widgets\n")
+            && reason.contains("§2 stands for: /home/user/project/lib/components/widgets\n"),
+        "{reason}"
+    );
+    assert!(sandbox.hook(&call).is_none());
+    for (tool, args) in [
+        ("view", json!({"path": "§1/file_3.tsx"})),
+        ("grep", json!({"pattern": "widget", "paths": ["src", "§2"]})),
+        ("glob", json!({"pattern": "§1/*.tsx"})),
+        ("task", json!({"description": "look", "prompt": "Read §2."})),
+    ] {
+        let answer = sandbox.hook(&copilot_before("c1", tool, args)).unwrap();
+        assert_eq!(answer["permissionDecision"], "deny", "{tool}");
+        assert!(answer.get("modifiedArgs").is_none(), "{tool}");
+    }
     // Text that goes into a file is left as the model wrote it, and so is
     // everything a tool steno does not know is given.
     for (tool, args) in [
@@ -860,31 +1183,6 @@ fn copilot_events_are_answered_in_copilots_shape() {
             "{tool}"
         );
     }
-
-    // A command that writing an alias out would change is stopped, with the
-    // reason in the words Copilot hands to the model.
-    let spaced: String = (0..40)
-        .map(|i| format!("/Users/me/Library/Application Support/My App/cache/entry_{i}.bin\n"))
-        .collect();
-    sandbox.hook(&copilot_after("c1", "bash", &spaced)).unwrap();
-    let answer = sandbox
-        .hook(&copilot_before(
-            "c1",
-            "bash",
-            json!({"command": "rm -rf §3/entry_3.bin"}),
-        ))
-        .unwrap();
-    assert_eq!(
-        answer.as_object().unwrap().keys().collect::<Vec<_>>(),
-        ["permissionDecision", "permissionDecisionReason"]
-    );
-    assert_eq!(answer["permissionDecision"], "deny");
-    let reason = answer["permissionDecisionReason"].as_str().unwrap();
-    assert!(
-        reason.contains("§3 stands for")
-            && reason.contains("/Users/me/Library/Application Support/My App/cache"),
-        "{reason}"
-    );
 
     // Quiet cases: a file that was read, a failed result, a failure event,
     // another session, the start and the end of a session.
@@ -976,19 +1274,17 @@ fn init_for_copilot_writes_a_hook_file_of_its_own_and_uninstall_deletes_it() {
     // The line that init wrote runs under sh, packs, and cannot fail.
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let line = after["bash"].as_str().unwrap();
         let run = |line: &str, input: &str| {
-            let child = Command::new("sh")
+            let mut shell = Command::new("sh");
+            shell
                 .args(["-c", line])
                 .env("STENO_CONFIG_DIR", sandbox.root.join("steno"))
                 .env_remove("STENO_OFF")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            feed(child, input)
+                .stderr(Stdio::piped());
+            feed(start(&mut shell), input)
         };
         let event = copilot_after("c1", "bash", &listing("src")).to_string();
         let out = run(line, &event);
@@ -1007,9 +1303,7 @@ fn init_for_copilot_writes_a_hook_file_of_its_own_and_uninstall_deletes_it() {
         assert!(run(line, "not json").status.success());
 
         let broken = sandbox.root.join("broken").join("deemuk");
-        std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
-        std::fs::write(&broken, "#!/bin/sh\ncat >/dev/null\nexit 3\n").unwrap();
-        std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+        put_program(&broken, Some("#!/bin/sh\ncat >/dev/null\nexit 3\n"));
         let failing = line.replace(program, broken.to_str().unwrap());
         assert!(run(&failing, &event).status.success());
         // The same program without the guard is what Copilot would refuse on.
@@ -1105,27 +1399,35 @@ fn a_project_gets_its_copilot_hooks_at_the_top_of_the_repository() {
     let run_in = |folder: &Path, args: &[&str]| {
         let mut command = sandbox.command(args);
         command.current_dir(folder);
-        feed(command.spawn().unwrap(), "")
+        feed(start(&mut command), "")
     };
     let hooks = |top: &Path| top.join(".github").join("hooks").join("steno.json");
 
-    // Outside a repository that is the folder itself.
-    let alone = sandbox.root.join("alone");
-    std::fs::create_dir_all(&alone).unwrap();
-    assert!(run_in(&alone, &["init", "--copilot", "--project"])
-        .status
-        .success());
-    assert_eq!(
-        read_json(&hooks(&alone))["hooks"]
-            .as_object()
-            .unwrap()
-            .len(),
-        2
-    );
-    assert!(run_in(&alone, &["uninstall", "--copilot", "--project"])
-        .status
-        .success());
-    assert!(!hooks(&alone).exists());
+    // Outside a repository that is the folder itself. This part needs a
+    // temporary folder that is not inside a repository of its own, or the
+    // file would go to the top of that one.
+    let in_a_repository = sandbox
+        .root
+        .ancestors()
+        .any(|above| above.join(".git").exists());
+    if !in_a_repository {
+        let alone = sandbox.root.join("alone");
+        std::fs::create_dir_all(&alone).unwrap();
+        assert!(run_in(&alone, &["init", "--copilot", "--project"])
+            .status
+            .success());
+        assert_eq!(
+            read_json(&hooks(&alone))["hooks"]
+                .as_object()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(run_in(&alone, &["uninstall", "--copilot", "--project"])
+            .status
+            .success());
+        assert!(!hooks(&alone).exists());
+    }
 
     // Inside one, Copilot only reads the folder at the top, wherever it is
     // started. So that is where the file goes, and where it is found again.
@@ -1176,8 +1478,8 @@ fn doctor_reports_on_the_copilot_setup() {
     assert!(text.contains("both hooks are set up in"), "{text}");
     for check in [
         "a sample listing packs and restores exactly",
-        "an alias copied into a command is written out in full",
-        "a command is stopped, not changed, when the alias in it has a space",
+        "a call with an alias in it is stopped, and the model is told what the alias stands for",
+        "the same call sent again runs as it is: nothing is ever rewritten",
     ] {
         assert!(text.contains(&format!("ok      {check}")), "{text}");
     }
@@ -1186,9 +1488,7 @@ fn doctor_reports_on_the_copilot_setup() {
     // version line looks like.
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let bin = sandbox.root.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
         let path = format!(
             "{}:{}",
             bin.display(),
@@ -1208,9 +1508,10 @@ fn doctor_reports_on_the_copilot_setup() {
                 "note    could not read a version number",
             ),
         ] {
-            let script = bin.join("copilot");
-            std::fs::write(&script, format!("#!/bin/sh\necho '{line}'\n")).unwrap();
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            put_program(
+                &bin.join("copilot"),
+                Some(&format!("#!/bin/sh\necho '{line}'\n")),
+            );
             let out = sandbox.run(&["doctor", "--copilot"], "", &[("PATH", &path)]);
             let text = String::from_utf8_lossy(&out.stdout).to_string();
             assert!(text.contains(shown), "{line}: {text}");
@@ -1239,17 +1540,15 @@ fn doctor_reports_on_the_copilot_setup() {
 #[test]
 fn the_powershell_line_init_writes_runs_and_cannot_fail() {
     let sandbox = Sandbox::new("powershell");
-    let bin = sandbox.root.join("Tom\u{2019}s tools");
-    std::fs::create_dir_all(&bin).unwrap();
-    let program = bin.join("deemuk.exe");
-    std::fs::copy(env!("CARGO_BIN_EXE_deemuk"), &program).unwrap();
+    let program = sandbox.root.join("Tom\u{2019}s tools").join("deemuk.exe");
+    put_program(&program, None);
     let init = sandbox.command(&["init", "--copilot"]);
-    let out = Command::new(&program)
-        .args(["init", "--copilot"])
-        .current_dir(&sandbox.root)
-        .envs(init.get_envs().filter_map(|(k, v)| Some((k, v?))))
-        .output()
-        .unwrap();
+    let out = finish(
+        Command::new(&program)
+            .args(["init", "--copilot"])
+            .current_dir(&sandbox.root)
+            .envs(init.get_envs().filter_map(|(k, v)| Some((k, v?)))),
+    );
     assert!(
         out.status.success(),
         "{}",
@@ -1269,15 +1568,18 @@ fn the_powershell_line_init_writes_runs_and_cannot_fail() {
     let mut ran = 0;
     for shell in ["powershell", "pwsh"] {
         let run = |line: &str, input: &str| -> Option<Output> {
-            let child = Command::new(shell)
+            let mut command = Command::new(shell);
+            command
                 .args(["-NoProfile", "-NonInteractive", "-Command", line])
                 .env("STENO_CONFIG_DIR", sandbox.root.join("steno"))
                 .env_remove("STENO_OFF")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .ok()?;
+                .stderr(Stdio::piped());
+            let child = {
+                let _guard = PROGRAMS.read().unwrap_or_else(|e| e.into_inner());
+                command.spawn().ok()?
+            };
             Some(feed(child, input))
         };
         let Some(out) = run(&line, &packs) else {
