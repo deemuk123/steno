@@ -67,6 +67,11 @@ pub struct PackOptions {
     /// Each alias must save at least this many tokens after paying for its
     /// legend line.
     pub min_alias_gain: usize,
+    /// Number of the first alias. Leave it at 1 for a text that stands alone.
+    /// A caller that packs many texts for the same reader can continue the
+    /// numbering from text to text, so that a number seen outside its text
+    /// still points to one value.
+    pub first_alias: usize,
     /// Add a one-sentence explanation for the reader to the header line.
     pub note: bool,
     /// Put a checksum of the original in the header so damage is detected on
@@ -83,6 +88,7 @@ impl Default for PackOptions {
             min_saving_tokens: 16,
             min_saving_permille: 50,
             min_alias_gain: 4,
+            first_alias: 1,
             note: true,
             checksum: false,
         }
@@ -107,6 +113,8 @@ pub enum Skipped {
 /// One legend entry of a packed text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Alias {
+    /// Its number in the legend.
+    pub number: usize,
     /// The text the alias stands for.
     pub value: String,
     /// How many times the body uses it.
@@ -274,6 +282,7 @@ fn build(
             tokens: None,
         })
         .collect();
+    let first_alias = options.first_alias.max(1);
     let mut legend: Vec<&str> = Vec::new();
     let mut uses: Vec<usize> = Vec::new();
     let mut work = 0usize;
@@ -311,7 +320,7 @@ fn build(
         }
 
         // Real cost: re-count every line the alias would change.
-        let alias = legend.len();
+        let alias = first_alias + legend.len();
         let mut delta = 0i64;
         let mut changed: Vec<(usize, Vec<Seg<'_>>, usize)> = Vec::new();
         for (at, line) in lines.iter_mut().enumerate() {
@@ -352,7 +361,14 @@ fn build(
 
     let sum = options.checksum.then(|| format::checksum(input));
     let body: Vec<Vec<Seg<'_>>> = lines.into_iter().map(|line| line.segs).collect();
-    let text = format::render(marker, &legend, &body, options.note, sum.as_deref());
+    let text = format::render(
+        marker,
+        first_alias,
+        &legend,
+        &body,
+        options.note,
+        sum.as_deref(),
+    );
 
     let tokens_before = counter.count(input);
     let tokens_after = counter.count(&text);
@@ -383,7 +399,9 @@ fn build(
         aliases: legend
             .iter()
             .zip(uses)
-            .map(|(value, uses)| Alias {
+            .enumerate()
+            .map(|(index, (value, uses))| Alias {
+                number: first_alias + index,
                 value: value.to_string(),
                 uses,
             })

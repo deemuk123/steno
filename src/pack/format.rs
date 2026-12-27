@@ -11,8 +11,10 @@
 //!
 //! * Line 1 is the header: the format version, the marker character, optional
 //!   `key=value` fields, a closing `]`, then a free-text note the decoder ignores.
-//! * The legend follows, one alias per line, numbered from 1 with no gaps.
-//!   A value never contains a line break.
+//! * The legend follows, one alias per line, with numbers that increase from
+//!   line to line. They usually start at 1; a caller that packs many texts
+//!   for one reader can continue the numbering so that no two texts share a
+//!   number. A value never contains a line break.
 //! * One empty line ends the legend. Everything after it is the body.
 //! * In the body, the marker followed by a number stands for that legend value.
 //!   If the original text continues with a digit or a `;`, the encoder writes a
@@ -42,7 +44,7 @@ const NOTE_TERMINATOR: &str = "A \";\" right after the number only ends the numb
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Seg<'a> {
     Text(&'a str),
-    /// Zero-based index into the legend.
+    /// The alias number, as written in the legend.
     Ref(usize),
 }
 
@@ -84,9 +86,9 @@ pub(crate) fn checksum(text: &str) -> String {
     hex::encode(&digest[..4])
 }
 
-fn push_ref(out: &mut String, marker: char, index: usize) {
+fn push_ref(out: &mut String, marker: char, number: usize) {
     out.push(marker);
-    out.push_str(&(index + 1).to_string());
+    out.push_str(&number.to_string());
 }
 
 /// Whether a reference must be closed with `;` when the body continues with `next`.
@@ -101,8 +103,8 @@ pub(crate) fn render_line(out: &mut String, segs: &[Seg<'_>], marker: char) -> b
     for (i, seg) in segs.iter().enumerate() {
         match *seg {
             Seg::Text(text) => out.push_str(text),
-            Seg::Ref(index) => {
-                push_ref(out, marker, index);
+            Seg::Ref(number) => {
+                push_ref(out, marker, number);
                 let next = match segs.get(i + 1) {
                     Some(Seg::Text(text)) => text.chars().next(),
                     _ => None,
@@ -118,8 +120,8 @@ pub(crate) fn render_line(out: &mut String, segs: &[Seg<'_>], marker: char) -> b
 }
 
 /// Appends one legend line, including its line break.
-pub(crate) fn render_legend_line(out: &mut String, marker: char, index: usize, value: &str) {
-    push_ref(out, marker, index);
+pub(crate) fn render_legend_line(out: &mut String, marker: char, number: usize, value: &str) {
+    push_ref(out, marker, number);
     out.push('=');
     out.push_str(value);
     out.push('\n');
@@ -153,6 +155,7 @@ fn push_header(out: &mut String, marker: &str, sum: Option<&str>, note: Option<b
 /// Builds the whole packed text from a legend and body lines.
 pub(crate) fn render(
     marker: char,
+    first: usize,
     legend: &[&str],
     lines: &[Vec<Seg<'_>>],
     note: bool,
@@ -176,7 +179,7 @@ pub(crate) fn render(
         note.then_some(terminated),
     );
     for (index, value) in legend.iter().enumerate() {
-        render_legend_line(&mut out, marker, index, value);
+        render_legend_line(&mut out, marker, first + index, value);
     }
     out.push('\n');
     out.push_str(&body);
@@ -258,7 +261,7 @@ pub fn unpack(packed: &str) -> Result<Cow<'_, str>, UnpackError> {
         .ok_or_else(|| bad("the header line does not end"))?;
     let header = parse_header(header_line)?;
 
-    let mut legend: Vec<&str> = Vec::new();
+    let mut legend: Vec<(usize, &str)> = Vec::new();
     let mut line_no = 1;
     loop {
         line_no += 1;
@@ -272,13 +275,15 @@ pub fn unpack(packed: &str) -> Result<Cow<'_, str>, UnpackError> {
         let Marker::Char(marker) = header.marker else {
             return Err(UnpackError::BadLegend { line: line_no });
         };
-        let value = line
+        let entry = line
             .strip_prefix(marker)
-            .and_then(|l| l.strip_prefix((legend.len() + 1).to_string().as_str()))
-            .and_then(|l| l.strip_prefix('='))
-            .filter(|value| !value.is_empty())
+            .and_then(|l| l.split_once('='))
+            .and_then(|(digits, value)| Some((alias_number(digits)?, value)))
+            .filter(|&(number, value)| {
+                !value.is_empty() && legend.last().is_none_or(|&(last, _)| number > last)
+            })
             .ok_or(UnpackError::BadLegend { line: line_no })?;
-        legend.push(value);
+        legend.push(entry);
     }
 
     let restored: Cow<'_, str> = match header.marker {
@@ -295,7 +300,16 @@ pub fn unpack(packed: &str) -> Result<Cow<'_, str>, UnpackError> {
     Ok(restored)
 }
 
-fn expand(body: &str, marker: char, legend: &[&str]) -> Result<String, UnpackError> {
+/// Reads an alias number as the encoder writes it: plain decimal digits, at
+/// least 1, no leading zero.
+fn alias_number(digits: &str) -> Option<usize> {
+    if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn expand(body: &str, marker: char, legend: &[(usize, &str)]) -> Result<String, UnpackError> {
     let mut out = String::with_capacity(body.len() * 2);
     let mut rest = body;
     while let Some(at) = rest.find(marker) {
@@ -305,13 +319,14 @@ fn expand(body: &str, marker: char, legend: &[&str]) -> Result<String, UnpackErr
         if digits == 0 {
             return Err(UnpackError::DanglingMarker);
         }
-        let number: usize = rest[..digits]
-            .parse()
-            .map_err(|_| UnpackError::DanglingMarker)?;
-        let value = number
-            .checked_sub(1)
-            .and_then(|index| legend.get(index))
-            .ok_or(UnpackError::UnknownAlias(number))?;
+        let number = alias_number(&rest[..digits]).ok_or_else(|| {
+            // A number too large to hold, or written with a leading zero.
+            UnpackError::UnknownAlias(rest[..digits].parse().unwrap_or(usize::MAX))
+        })?;
+        let value = legend
+            .binary_search_by_key(&number, |&(n, _)| n)
+            .map(|at| legend[at].1)
+            .map_err(|_| UnpackError::UnknownAlias(number))?;
         out.push_str(value);
         rest = &rest[digits..];
         if let Some(after) = rest.strip_prefix(';') {
@@ -339,6 +354,16 @@ mod tests {
     }
 
     #[test]
+    fn alias_numbers_need_not_start_at_one() {
+        let packed = "[steno:3 §]\n§12=/a/b\n§40=x y\n\n§12/c §40 §12;0\n";
+        assert_eq!(unpack(packed).unwrap(), "/a/b/c x y /a/b0\n");
+        assert_eq!(
+            unpack("[steno:3 §]\n§12=/a/b\n\n§1/c"),
+            Err(UnpackError::UnknownAlias(1))
+        );
+    }
+
+    #[test]
     fn raw_header_returns_the_body_as_it_is() {
         let body = "[steno:3 §]\n§1=x\n\n§1 and § alone";
         let packed = render_raw(body, None);
@@ -360,8 +385,27 @@ mod tests {
             Err(UnpackError::BadHeader(_))
         ));
         assert_eq!(
-            unpack("[steno:3 §]\n§2=a\n\n"),
-            Err(UnpackError::BadLegend { line: 2 })
+            unpack("[steno:3 §]\n§2=a\n§2=b\n\n"),
+            Err(UnpackError::BadLegend { line: 3 })
+        );
+        assert_eq!(
+            unpack("[steno:3 §]\n§3=a\n§2=b\n\n"),
+            Err(UnpackError::BadLegend { line: 3 })
+        );
+        for legend_line in ["§0=a", "§01=a", "§=a", "§1a=a", "§1=", "1=a", "§1"] {
+            assert_eq!(
+                unpack(&format!("[steno:3 §]\n{legend_line}\n\nbody")),
+                Err(UnpackError::BadLegend { line: 2 }),
+                "{legend_line}"
+            );
+        }
+        assert_eq!(
+            unpack("[steno:3 §]\n§1=a\n\n§01"),
+            Err(UnpackError::UnknownAlias(1))
+        );
+        assert_eq!(
+            unpack("[steno:3 §]\n§1=a\n\n§99999999999999999999999999"),
+            Err(UnpackError::UnknownAlias(usize::MAX))
         );
         assert_eq!(
             unpack("[steno:3 §]\n§1=a\n"),
@@ -400,15 +444,15 @@ mod tests {
     #[test]
     fn render_writes_terminators_only_where_needed() {
         let lines = vec![
-            vec![Seg::Ref(0), Seg::Text("/x")],
-            vec![Seg::Ref(0), Seg::Text("9")],
-            vec![Seg::Text("a "), Seg::Ref(1), Seg::Ref(0), Seg::Text(";")],
+            vec![Seg::Ref(7), Seg::Text("/x")],
+            vec![Seg::Ref(7), Seg::Text("9")],
+            vec![Seg::Text("a "), Seg::Ref(8), Seg::Ref(7), Seg::Text(";")],
             vec![],
         ];
-        let packed = render('§', &["/a/b", "k"], &lines, false, None);
+        let packed = render('§', 7, &["/a/b", "k"], &lines, false, None);
         assert_eq!(
             packed,
-            "[steno:3 §]\n§1=/a/b\n§2=k\n\n§1/x\n§1;9\na §2§1;;\n"
+            "[steno:3 §]\n§7=/a/b\n§8=k\n\n§7/x\n§7;9\na §8§7;;\n"
         );
         assert_eq!(unpack(&packed).unwrap(), "/a/b/x\n/a/b9\na k/a/b;\n");
     }
