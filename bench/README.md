@@ -43,6 +43,41 @@ Thirteen files from one machine and one project are a start, not a verdict. Outp
 
 Nine short texts written for this benchmark, so they can be shared freely: an abstract, assistant-style prose, a chat log, a clinical note, a Python file, meeting notes, a README, a stack trace and a technical explainer. `pack` leaves all of them unchanged. They are here to show that, and to measure the older dictionary mode.
 
+## The reading test
+
+Fewer tokens are worth nothing if the model reads the packed text worse. `reading.py` checks that, for any model you can reach from a command line.
+
+```bash
+cargo build --release
+python3 bench/reading.py questions                    # what would be asked, with the expected answers
+python3 bench/reading.py run --runner "CMD"           # ask, and print a table
+python3 bench/reading.py run --runner "CMD" --out answers.json my-output.txt
+python3 bench/reading.py run --runner "CMD" --depth 4   # four times as many questions per text
+```
+
+`CMD` is any command that reads a prompt on standard input and prints the model's reply. The script uses nothing but the Python standard library.
+
+For every text that `pack` makes smaller it writes a few questions whose answers a program can check: give the whole line that contains a word, give the line that comes after a given line, count the lines that contain a word. Most questions are about lines an alias changed. It asks the model the same questions twice, with the original text and with the packed text, in a prompt that is otherwise the same. Nothing in the prompt explains the packed form. The header line that `pack` writes is all the model gets, as in real use.
+
+An answer is right only if it is the line as it reads in the original. For the packed text the table also shows how many answers would be right if the aliases in them were written out (the model found the line but answered in the short form), and how many answers have an alias left in at all.
+
+The questions come from the text by fixed rules with no random choices, so the same text always gives the same questions. What this test does not cover: tasks of many steps, edits, and anything a question about single lines cannot show. A model that passes it has shown it can look things up in packed text, not that it works as well in every way.
+
+### First results
+
+Run on 2026-12-27 with `--depth 4` on the tool-output set: 174 questions over the 7 files that pack, on two current models from one vendor, a large one and a small one. One run each, so read the small differences as noise.
+
+| Model | Right on the original | Right on the packed form | Right if the aliases are written out | Alias left in |
+|---|---:|---:|---:|---:|
+| Large | 174 | 174 | 174 | 0 |
+| Small | 158 | 138 | 170 | 32 |
+
+The large model answered every question the same on both forms, and always with the full text.
+
+The small model found the right line in the packed text at least as often as in the original (170 against 158; most of the gap is one file, `cargo-lock.txt`, where it lost its place in the original 15 times and in the packed text once). But in 32 answers it gave the line the way the packed text shows it, with `§6` where the path belongs. It also counted one line too many in three count questions, where the word asked for was part of an alias and so stood once in the list of aliases.
+
+So a small model reads packed text fine and sometimes speaks in it. In a coding assistant the hook writes such an alias out again before a tool runs, but an answer to a person can still carry one. That is a real limit, and it is listed in the main README.
+
 ## Rules for numbers in this project
 
 - Report tokens, and name the tokenizer. Bytes alone say little about LLM cost.
