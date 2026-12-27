@@ -229,7 +229,7 @@ async function start() {
     ])
     steno = await loadSteno(wasm, countTokens)
   } catch (error) {
-    show('failed', 'The engine did not load', [], `This browser or this page's host did not let the engine start (${error.message}). The command-line program does the same thing: cargo install deemuk.`)
+    show('failed', 'The engine did not load', [], `This browser or this page's host did not let the engine start (${error.message}). The command-line program does the same thing: cargo install --git https://github.com/deemuk123/steno`)
     return
   }
   if (original.value) update()
