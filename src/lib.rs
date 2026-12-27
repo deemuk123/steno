@@ -12,6 +12,8 @@ pub mod codec;
 pub mod config;
 pub mod dictionary;
 pub mod gain;
+#[cfg(feature = "o200k")]
+pub mod hook;
 pub mod layers;
 pub mod learn;
 pub mod mcp;

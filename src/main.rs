@@ -3,6 +3,8 @@ use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use steno::build_codec;
 
+mod assistant;
+
 /// The name this program is installed under. Used in every message that tells
 /// the user what to type.
 const BIN: &str = env!("CARGO_BIN_NAME");
@@ -56,6 +58,36 @@ enum Commands {
         #[arg(long)]
         strict: bool,
     },
+    /// Set up Claude Code to pack long tool output before the model reads it
+    #[command(
+        long_about = "Set up Claude Code to pack long tool output before the model reads it.\n\n\
+        Adds two hooks to Claude Code's settings file. After a shell command or a search, \
+        the output is packed if that saves tokens. Before any tool runs, an alias the model \
+        copied into the tool's input is written out in full. Nothing else in the file is \
+        changed, and a copy of the file as it was is kept next to it."
+    )]
+    Init {
+        /// Change this project's .claude/settings.json instead of your user settings
+        #[arg(long)]
+        project: bool,
+        /// Show the new settings file without writing it
+        #[arg(long)]
+        print: bool,
+    },
+    /// Remove the hooks that `init` added
+    Uninstall {
+        /// Change this project's .claude/settings.json instead of your user settings
+        #[arg(long)]
+        project: bool,
+    },
+    /// Check that the Claude Code setup works
+    Doctor {
+        /// Look at this project's .claude/settings.json instead of your user settings
+        #[arg(long)]
+        project: bool,
+    },
+    /// Handle one hook event from stdin (called by Claude Code, not by hand)
+    Hook,
     /// Shorten text with the fixed phrase dictionary (older mode; does not save tokens)
     Compress {
         /// Input file (omit to read from stdin)
@@ -298,6 +330,11 @@ fn main() {
                 }
             }
         }
+
+        Commands::Hook => assistant::hook(),
+        Commands::Init { project, print } => assistant::init(project, print),
+        Commands::Uninstall { project } => assistant::uninstall(project),
+        Commands::Doctor { project } => assistant::doctor(project),
 
         Commands::Unpack { file, strict } => {
             let input = read_input(file).unwrap_or_else(|e| die(e));
