@@ -201,7 +201,7 @@ td.value { font-family: var(--mono); overflow-wrap: anywhere; }
     <p><strong>This is the same engine as the command.</strong> <code>deemuk pack</code> gives the same text, byte for byte. A test in the repository checks that on every text of the benchmark set.</p>
     <p><strong>Tokens are counted with o200k_base,</strong> the tokenizer of recent OpenAI models. Other models count differently, so their numbers will not be the same.</p>
     <p><strong>Text that does not repeat stays as it is.</strong> Prose, source code and short output have little to pack, and steno says so instead of making them longer.</p>
-    <p>Install it with <code>cargo install deemuk</code>. Source, measurements and limits: <a href="https://github.com/deemuk123/steno">github.com/deemuk123/steno</a>.</p>
+    <p>Install it with <code>cargo install --git https://github.com/deemuk123/steno</code>. Source, measurements and limits: <a href="https://github.com/deemuk123/steno">github.com/deemuk123/steno</a>.</p>
   </div>
 </main>
 <script type="module" src="app.js"></script>
