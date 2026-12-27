@@ -153,18 +153,30 @@ fn an_alias_copied_into_a_later_tool_call_is_written_out() {
         })
     );
 
-    // Any tool's input is covered, also nested values.
+    // For a tool that writes into a file, the path is written out and the
+    // text that goes into the file is left exactly as the model wrote it.
     let answer = sandbox
         .hook(&before(
             "s1",
             "Edit",
-            json!({"file_path": "§1/file_5.tsx", "edits": [{"old_string": "a", "new_string": "§1"}]}),
+            json!({"file_path": "§1/file_5.tsx", "old_string": "a", "new_string": "see §1"}),
         ))
         .unwrap();
     assert_eq!(
-        answer["hookSpecificOutput"]["updatedInput"]["file_path"],
-        "/home/user/project/src/components/widgets/file_5.tsx"
+        answer["hookSpecificOutput"]["updatedInput"],
+        json!({
+            "file_path": "/home/user/project/src/components/widgets/file_5.tsx",
+            "old_string": "a",
+            "new_string": "see §1"
+        })
     );
+    assert!(sandbox
+        .hook(&before(
+            "s1",
+            "Write",
+            json!({"file_path": "/tmp/terms.md", "content": "As set out in §1 above."})
+        ))
+        .is_none());
 
     // Input without an alias, an alias the session never handed out, and
     // another session are all left alone.

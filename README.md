@@ -131,7 +131,7 @@ Text that `pack` left unchanged has no header, and `unpack` prints such text as 
 `pack` only helps if the model reads the packed form, and nobody wants to run a command by hand for every listing. `deemuk init` connects steno to Claude Code through two hooks:
 
 - **After a shell command or a search,** the output is packed if that saves tokens, and the model reads the packed form. Output that would not get smaller is left exactly as it was.
-- **Before any tool runs,** an alias the model copied into the tool's input is written out in full. If the model types `cat §1/main.rs` after reading a packed listing, the command that runs has the real path.
+- **Before any tool runs,** an alias the model copied into the tool's input is written out in full. If the model types `cat §1/main.rs` after reading a packed listing, the command that runs has the real path. Text a tool writes into a file is the one exception: there only the file's path is looked at, because a `§1` in the text may be your own.
 
 ```bash
 deemuk init            # adds the two hooks to ~/.claude/settings.json
@@ -150,6 +150,7 @@ What to know before you turn it on:
 - **The output of a failed command is not packed.** Claude Code does not let a hook replace it.
 - **Output over 256 KB is left alone,** and the hook gives up after 10 seconds. Whatever goes wrong inside it, the tool call goes on as if steno were not installed.
 - **Alias numbers go on through a session,** so `§3` means one thing from the first packed result to the last. To do that the hook keeps one small file per session in steno's config folder (`sessions/<session id>.json`) with the aliases it handed out, which are pieces of your tool output such as path prefixes. Files older than 14 days are removed, `uninstall` removes all of them, and nothing leaves your machine.
+- **A shell command is a command, whatever it holds.** If a command writes a file itself (`echo "see §1" > notes.txt`) and `§1` is an alias of the session, it is written out like any other.
 - **If another hook of yours also rewrites tool input,** Claude Code uses one of the rewrites, not both.
 - **It has been tried, not measured.** In hand-run sessions on Claude Code 2.1.358 the model read a packed listing, opened the right file from it, and a command with an alias in it ran with the full path. Whether models work as well from packed output across many tasks is what the reading test is for.
 

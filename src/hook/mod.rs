@@ -28,6 +28,13 @@ pub const OFF_VAR: &str = "STENO_OFF";
 /// edit that file next, and an edit needs the exact text in front of it.
 const PACKED_OUTPUTS: &[(&str, &str)] = &[("Bash", "stdout"), ("Grep", "content")];
 
+/// Tools that put text into a file, with the fields of their input that name
+/// the file. Only those fields are looked at. The text such a tool writes or
+/// searches for is never changed: a `§1` in it may be the user's own, and
+/// writing it out would silently put something else into their file.
+const FILE_WRITERS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
+const FILE_FIELDS: &[&str] = &["file_path", "notebook_path", "path"];
+
 /// Tool output longer than this is left alone, so the hook never holds a
 /// tool call up for long. Assistants cut tool output far below this anyway.
 const MAX_OUTPUT_BYTES: usize = 256 << 10;
@@ -114,7 +121,7 @@ fn before_tool(event: &Value, state: Option<&mut SessionState>) -> Option<(Value
     let tool = event.get("tool_name")?.as_str()?;
     let input = event.get("tool_input")?;
     let mut count = 0usize;
-    let updated = expand_value(input, state, &mut count);
+    let updated = expand_input(tool, input, FILE_WRITERS, FILE_FIELDS, state, &mut count);
     if count == 0 {
         return None;
     }
@@ -134,6 +141,38 @@ fn before_tool(event: &Value, state: Option<&mut SessionState>) -> Option<(Value
             count,
         },
     ))
+}
+
+/// Writes out the aliases in a tool's input. For a tool that writes into a
+/// file, only the fields that name the file are touched.
+fn expand_input(
+    tool: &str,
+    input: &Value,
+    writers: &[&str],
+    file_fields: &[&str],
+    state: &SessionState,
+    count: &mut usize,
+) -> Value {
+    if !writers.contains(&tool) {
+        return expand_value(input, state, count);
+    }
+    match input {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| {
+                    let value = match value {
+                        Value::String(text) if file_fields.contains(&key.as_str()) => {
+                            Value::String(expand_text(text, state, count))
+                        }
+                        other => other.clone(),
+                    };
+                    (key.clone(), value)
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 fn expand_value(value: &Value, state: &SessionState, count: &mut usize) -> Value {
@@ -331,9 +370,74 @@ mod tests {
         let event = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "echo §1"}});
         assert_eq!(handle(&event, Some(&mut state)).1, Outcome::Unchanged);
         handle(&bash_event(&listing()), Some(&mut state));
-        let event = json!({"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"content": "see §12 and ¶1", "n": 3}});
+        let event = json!({"hook_event_name": "PreToolUse", "tool_name": "Task", "tool_input": {"prompt": "see §12 and ¶1", "n": 3}});
         assert_eq!(handle(&event, Some(&mut state)), (None, Outcome::Unchanged));
         assert_eq!(handle(&event, None), (None, Outcome::Unchanged));
+    }
+
+    #[test]
+    fn text_that_goes_into_a_file_is_never_changed() {
+        let mut state = SessionState::default();
+        handle(&bash_event(&listing()), Some(&mut state));
+        let dir = "/home/user/project/src/components/widgets";
+
+        // A legal text, or steno's own documentation, has a `§1` of its own.
+        let quiet = [
+            (
+                "Write",
+                json!({"file_path": "/tmp/terms.md", "content": "As set out in §1 above."}),
+            ),
+            (
+                "Edit",
+                json!({"file_path": "/tmp/terms.md", "old_string": "see §1", "new_string": "see §1 and §2", "replace_all": false}),
+            ),
+            (
+                "MultiEdit",
+                json!({"file_path": "/tmp/terms.md", "edits": [{"old_string": "§1", "new_string": "§1."}]}),
+            ),
+            (
+                "NotebookEdit",
+                json!({"notebook_path": "/tmp/n.ipynb", "new_source": "print('§1')"}),
+            ),
+        ];
+        for (tool, input) in quiet {
+            let event =
+                json!({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": input});
+            assert_eq!(
+                handle(&event, Some(&mut state)),
+                (None, Outcome::Unchanged),
+                "{tool}"
+            );
+        }
+
+        // The file's own path is still written out, and nothing else is.
+        let event = json!({
+            "hook_event_name": "PreToolUse", "tool_name": "Edit",
+            "tool_input": {"file_path": "§1/file_5.tsx", "old_string": "§1", "new_string": "§1;", "replace_all": true},
+        });
+        let (answer, outcome) = handle(&event, Some(&mut state));
+        assert_eq!(
+            outcome,
+            Outcome::Expanded {
+                tool: "Edit".into(),
+                count: 1
+            }
+        );
+        assert_eq!(
+            answer.unwrap()["hookSpecificOutput"]["updatedInput"],
+            json!({"file_path": format!("{dir}/file_5.tsx"), "old_string": "§1", "new_string": "§1;", "replace_all": true})
+        );
+
+        // Any other tool's input is covered whole, also nested values.
+        let event = json!({
+            "hook_event_name": "PreToolUse", "tool_name": "mcp__files__open",
+            "tool_input": {"targets": [{"where": "§1/file_6.tsx"}], "note": "§1"},
+        });
+        let (answer, _) = handle(&event, Some(&mut state));
+        assert_eq!(
+            answer.unwrap()["hookSpecificOutput"]["updatedInput"],
+            json!({"targets": [{"where": format!("{dir}/file_6.tsx")}], "note": dir})
+        );
     }
 
     #[test]
