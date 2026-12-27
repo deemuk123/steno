@@ -7,6 +7,10 @@
     python3 bench/tokens.py notes.md             # your own files
     python3 bench/tokens.py --pack my.toml notes.md   # with your own pack
 
+Two things are measured. `pack` gives repeated text a per-input alias and
+keeps the result only if it has fewer tokens. `compress` is the older fixed
+phrase dictionary.
+
 Tokens are counted with OpenAI's public o200k_base tokenizer. Other models
 split text differently, so treat the numbers as a guide, not a bill.
 
@@ -48,15 +52,19 @@ def clean_env(folder):
     return env
 
 
-def measure(binary, env, files, count):
+def measure(binary, env, files, count, there=("compress",), back=("decompress",)):
     rows = []
     for path in files:
         original = path.read_bytes()
-        packed = run(binary, env, ["compress"], original, what=path)
-        if run(binary, env, ["decompress"], packed, what=path) != original:
-            sys.exit(f"{path}: decompress did not return the original text")
+        packed = run(binary, env, list(there), original, what=path)
+        if run(binary, env, list(back), packed, what=path) != original:
+            sys.exit(f"{path}: {back[0]} did not return the original text")
         rows.append((len(original), len(packed), count(original), count(packed)))
     return rows
+
+
+def texts_in(folder):
+    return sorted(p for p in folder.iterdir() if p.is_file() and not p.name.startswith("."))
 
 
 def change(before, after):
@@ -99,10 +107,11 @@ def main():
     def count(data):
         return len(encoding.encode(data.decode("utf-8"), disallowed_special=()))
 
-    files = [p.resolve() for p in args.files] or sorted(
-        p for p in (ROOT / "bench" / "corpus").iterdir() if p.is_file() and not p.name.startswith(".")
-    )
-    for path in [*files, *args.pack]:
+    corpus = ROOT / "bench" / "corpus"
+    given = [p.resolve() for p in args.files]
+    prose = given or texts_in(corpus)
+    tool_output = [] if given else texts_in(corpus / "tool-output")
+    for path in [*prose, *args.pack]:
         if not path.is_file():
             sys.exit(f"{path} is not a file")
     packs = [p.resolve() for p in args.pack] or PACKS
@@ -112,13 +121,21 @@ def main():
 
     with tempfile.TemporaryDirectory() as folder:
         env = clean_env(folder)
-        if "STENO_CONFIG_DIR" not in run(binary, env, ["--help"]).decode(errors="replace"):
+        help_text = run(binary, env, ["--help"]).decode(errors="replace")
+        if "STENO_CONFIG_DIR" not in help_text:
             sys.exit("This binary is too old to be measured safely: it ignores STENO_CONFIG_DIR.")
-        table("Core dictionary only", files, measure(binary, env, files, count))
-        for pack in packs:
-            run(binary, env, ["dict", "add", str(pack)], what=pack)
+
+        if "unpack" in help_text:
+            pack = dict(there=("pack", "--no-checksum"), back=("unpack",))
+            if tool_output:
+                table("pack: tool output", tool_output, measure(binary, env, tool_output, count, **pack))
+            table("pack: prose and code" if not given else "pack", prose, measure(binary, env, prose, count, **pack))
+
+        table("compress: core dictionary only", prose, measure(binary, env, prose, count))
+        for pack_file in packs:
+            run(binary, env, ["dict", "add", str(pack_file)], what=pack_file)
         names = ", ".join(p.stem for p in packs)
-        table(f"Core dictionary plus packs ({names})", files, measure(binary, env, files, count))
+        table(f"compress: core dictionary plus packs ({names})", prose, measure(binary, env, prose, count))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`pack` and `unpack`: per-input aliases.** `pack` finds text that repeats inside one input (path prefixes, repeated lines), gives each repeat a short alias and lists the aliases in a legend at the top. The result is kept only if it is at least 5% and 16 tokens smaller, counted with the `o200k_base` tokenizer and with the legend included; otherwise the input is printed unchanged. `unpack` restores the original byte for byte, and `pack` checks that itself before it prints anything packed.
+- The packed format is version 3 (`[steno:3 ...]`). It is self-describing: restoring needs nothing but the packed text. The header can carry a checksum, which the command line adds by default.
+- An alias always stands for a whole unit, and hashes, long numbers and stand-alone version numbers are never aliased.
+- Library: `steno::pack::{pack, pack_with, unpack, PackOptions, TokenCounter}`.
+- `bench/corpus/tool-output`: thirteen real tool outputs. `bench/tokens.py` now measures `pack` on them: 39,385 to 34,950 tokens (-11.3%), with six files unchanged.
+
+### Changed
+
+- The README leads with `pack` and its measured results. The fixed phrase dictionary (`compress`, `decompress`) is described as the older mode and is frozen.
+- The binary is about 34 MB larger, because the tokenizer data is built in.
+
 ## [2.0.0] - Unreleased
 
 ### Fixed

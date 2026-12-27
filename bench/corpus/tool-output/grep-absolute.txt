@@ -1,0 +1,150 @@
+/home/user/steno/src/codec/header.rs:9:pub fn dict_hash(dict: &DictionarySet) -> String {
+/home/user/steno/src/codec/header.rs:25:pub fn add_header(text: &str, dict: &DictionarySet) -> String {
+/home/user/steno/src/codec/header.rs:31:pub fn parse_header(text: &str) -> Option<&str> {
+/home/user/steno/src/codec/header.rs:43:pub fn is_old_format(text: &str) -> bool {
+/home/user/steno/src/codec/header.rs:48:pub fn strip_header(text: &str) -> &str {
+/home/user/steno/src/codec/header.rs:64:    fn test_header_round_trip() {
+/home/user/steno/src/codec/header.rs:73:    fn test_header_with_nothing_after_it() {
+/home/user/steno/src/codec/header.rs:82:    fn test_no_header_returns_none() {
+/home/user/steno/src/codec/header.rs:87:    fn test_dict_hash_is_deterministic() {
+/home/user/steno/src/codec/header.rs:93:    fn test_already_compressed_detection() {
+/home/user/steno/src/codec/builder.rs:7:pub fn build_codec() -> Codec {
+/home/user/steno/src/codec/builder.rs:35:    fn test_build_codec_works() {
+/home/user/steno/src/codec/codec.rs:15:    pub fn ratio(&self) -> f32 {
+/home/user/steno/src/codec/codec.rs:24:    pub fn bytes_saved(&self) -> i64 {
+/home/user/steno/src/codec/codec.rs:31:    pub fn saved_text(&self) -> String {
+/home/user/steno/src/codec/codec.rs:58:    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+/home/user/steno/src/codec/codec.rs:90:    pub fn new(core_dict: DictionarySet, domain_dict: DictionarySet) -> Self {
+/home/user/steno/src/codec/codec.rs:98:    fn combined_dict(&self) -> DictionarySet {
+/home/user/steno/src/codec/codec.rs:108:    pub fn compress(&self, text: &str) -> Result<CompressedOutput, StenoError> {
+/home/user/steno/src/codec/codec.rs:124:    pub fn decompress(&self, text: &str) -> Result<String, StenoError> {
+/home/user/steno/src/codec/codec.rs:150:    fn make_codec() -> Codec {
+/home/user/steno/src/codec/codec.rs:155:    fn test_compress_produces_shorter_output() {
+/home/user/steno/src/codec/codec.rs:168:    fn test_full_roundtrip() {
+/home/user/steno/src/codec/codec.rs:177:    fn test_already_compressed_returns_error() {
+/home/user/steno/src/codec/codec.rs:186:    fn test_ratio_is_positive_for_verbose_text() {
+/home/user/steno/src/codec/codec.rs:194:    fn test_ratio_is_negative_when_output_grows() {
+/home/user/steno/src/codec/codec.rs:203:    fn test_saved_text_shows_growth_and_skips_the_percentage_for_empty_input() {
+/home/user/steno/src/codec/codec.rs:216:    fn test_empty_text_roundtrip_with_and_without_trailing_newline() {
+/home/user/steno/src/codec/codec.rs:225:    fn test_text_without_header_is_not_compressed() {
+/home/user/steno/src/codec/codec.rs:234:    fn test_plain_text_roundtrip() {
+/home/user/steno/src/learn.rs:15:    pub fn load(path: &Path) -> Self {
+/home/user/steno/src/learn.rs:24:    pub fn save(&self, path: &Path) {
+/home/user/steno/src/learn.rs:35:    pub fn learn_text(&mut self, text: &str) {
+/home/user/steno/src/learn.rs:62:    pub fn suggestions(
+/home/user/steno/src/learn.rs:80:    pub fn total_phrases(&self) -> usize {
+/home/user/steno/src/learn.rs:87:pub fn suggest_code(phrase: &str, existing_codes: &HashSet<String>) -> String {
+/home/user/steno/src/learn.rs:109:    fn test_learn_counts_bigrams() {
+/home/user/steno/src/learn.rs:117:    fn test_learn_counts_trigrams() {
+/home/user/steno/src/learn.rs:125:    fn test_learn_skips_short_phrases() {
+/home/user/steno/src/learn.rs:134:    fn test_learn_accumulates_across_calls() {
+/home/user/steno/src/learn.rs:142:    fn test_suggestions_excludes_existing_dict() {
+/home/user/steno/src/learn.rs:157:    fn test_suggestions_sorted_by_count() {
+/home/user/steno/src/learn.rs:171:    fn test_suggest_code_initials() {
+/home/user/steno/src/learn.rs:179:    fn test_suggest_code_no_collision() {
+/home/user/steno/src/learn.rs:185:    fn test_suggest_code_collision_once() {
+/home/user/steno/src/learn.rs:192:    fn test_suggest_code_collision_chain() {
+/home/user/steno/src/learn.rs:202:    fn test_suggest_output_shows_rename() {
+/home/user/steno/src/layers/strip.rs:4:pub fn strip(text: &str) -> String {
+/home/user/steno/src/layers/strip.rs:40:    fn test_strips_trailing_whitespace() {
+/home/user/steno/src/layers/strip.rs:45:    fn test_collapses_blank_lines() {
+/home/user/steno/src/layers/strip.rs:50:    fn test_removes_leading_trailing_blanks() {
+/home/user/steno/src/layers/strip.rs:55:    fn test_preserves_single_blank_line() {
+/home/user/steno/src/layers/strip.rs:60:    fn test_preserves_markdown_headers() {
+/home/user/steno/src/layers/strip.rs:66:    fn test_empty_string() {
+/home/user/steno/src/layers/substitute.rs:23:pub fn substitute(text: &str, dict: &DictionarySet) -> String {
+/home/user/steno/src/layers/substitute.rs:44:pub fn desubstitute(text: &str, dict: &DictionarySet) -> String {
+/home/user/steno/src/layers/substitute.rs:77:    fn new(dict: &'a DictionarySet) -> Self {
+/home/user/steno/src/layers/substitute.rs:107:    fn match_phrase(&self, rest: &str) -> Option<(usize, &'a str, bool)> {
+/home/user/steno/src/layers/substitute.rs:126:    fn reads_back_as(&self, code: &str, after: &str) -> bool {
+/home/user/steno/src/layers/substitute.rs:134:    fn match_code(&self, rest: &str) -> Option<(&'a str, &'a str)> {
+/home/user/steno/src/layers/substitute.rs:141:    fn looks_encoded(&self, rest: &str) -> bool {
+/home/user/steno/src/layers/substitute.rs:146:fn is_mark(c: char) -> bool {
+/home/user/steno/src/layers/substitute.rs:150:fn is_space(c: char) -> bool {
+/home/user/steno/src/layers/substitute.rs:154:fn at_boundary(after: &str) -> bool {
+/home/user/steno/src/layers/substitute.rs:162:fn copy_to_next_token<'t>(rest: &'t str, out: &mut String) -> &'t str {
+/home/user/steno/src/layers/substitute.rs:172:fn capitalize(phrase: &str) -> Option<String> {
+/home/user/steno/src/layers/substitute.rs:177:fn starts_with_capitalized(rest: &str, phrase: &str) -> bool {
+/home/user/steno/src/layers/substitute.rs:191:    fn test_substitutes_known_phrase() {
+/home/user/steno/src/layers/substitute.rs:198:    fn test_no_change_on_unknown() {
+/home/user/steno/src/layers/substitute.rs:205:    fn test_roundtrip() {
+/home/user/steno/src/layers/substitute.rs:214:    fn test_empty_dict_passthrough() {
+/home/user/steno/src/layers/abbreviate.rs:7:pub fn abbreviate(text: &str, domain_dict: &DictionarySet) -> String {
+/home/user/steno/src/layers/abbreviate.rs:11:pub fn deabbreviate(text: &str, domain_dict: &DictionarySet) -> String {
+/home/user/steno/src/layers/abbreviate.rs:21:    fn make_domain_dict() -> DictionarySet {
+/home/user/steno/src/layers/abbreviate.rs:43:    fn test_abbreviates_domain_term() {
+/home/user/steno/src/layers/abbreviate.rs:50:    fn test_roundtrip() {
+/home/user/steno/src/layers/abbreviate.rs:59:    fn test_empty_domain_passthrough() {
+/home/user/steno/src/dictionary/loader.rs:6:pub fn load_from_dir(dir: &Path) -> DictionarySet {
+/home/user/steno/src/dictionary/loader.rs:45:pub fn load_file(path: &Path) -> Result<DictionarySet, String> {
+/home/user/steno/src/dictionary/loader.rs:60:    fn write_temp_dict(dir: &std::path::Path, name: &str, content: &str) {
+/home/user/steno/src/dictionary/loader.rs:67:    fn test_load_from_empty_dir() {
+/home/user/steno/src/dictionary/loader.rs:76:    fn test_load_from_dir_with_valid_pack() {
+/home/user/steno/src/dictionary/loader.rs:100:    fn test_load_from_dir_skips_invalid() {
+/home/user/steno/src/dictionary/loader.rs:110:    fn test_load_from_nonexistent_dir() {
+/home/user/steno/src/dictionary/types.rs:28:    pub fn new() -> Self {
+/home/user/steno/src/dictionary/types.rs:32:    pub fn merge(&mut self, dict: DictionaryFile) {
+/home/user/steno/src/dictionary/types.rs:39:    pub fn compress_lookup(&self, phrase: &str) -> Option<&str> {
+/home/user/steno/src/dictionary/types.rs:43:    pub fn decompress_lookup(&self, code: &str) -> Option<&str> {
+/home/user/steno/src/dictionary/types.rs:52:    fn make_dict() -> DictionarySet {
+/home/user/steno/src/dictionary/types.rs:74:    fn test_compress_lookup() {
+/home/user/steno/src/dictionary/types.rs:81:    fn test_decompress_lookup() {
+/home/user/steno/src/dictionary/types.rs:88:    fn test_roundtrip_lookup() {
+/home/user/steno/src/dictionary/core.rs:5:pub fn load_core() -> DictionarySet {
+/home/user/steno/src/dictionary/core.rs:18:    fn test_core_loads() {
+/home/user/steno/src/dictionary/core.rs:27:    fn test_core_has_expected_entries() {
+/home/user/steno/src/dictionary/core.rs:34:    fn test_core_roundtrips() {
+/home/user/steno/src/main.rs:120:fn read_input(file: Option<std::path::PathBuf>) -> Result<String, String> {
+/home/user/steno/src/main.rs:135:fn die(msg: impl std::fmt::Display) -> ! {
+/home/user/steno/src/main.rs:142:fn stop_on_write_error(e: io::Error) -> ! {
+/home/user/steno/src/main.rs:150:fn write_out(text: &str) -> io::Result<()> {
+/home/user/steno/src/main.rs:156:fn out_line(args: std::fmt::Arguments) {
+/home/user/steno/src/main.rs:171:fn pack_file_name(name: &str) -> Option<String> {
+/home/user/steno/src/main.rs:179:fn pack_summary(packed: &steno::pack::Packed) -> String {
+/home/user/steno/src/main.rs:207:fn main() {
+/home/user/steno/src/main.rs:595:    fn pack_names_stay_inside_the_packs_folder() {
+/home/user/steno/src/main.rs:604:    fn pack_names_work_with_or_without_the_extension() {
+/home/user/steno/src/gain.rs:14:    pub fn load(path: &Path) -> Self {
+/home/user/steno/src/gain.rs:22:    pub fn record(&mut self, original_bytes: usize, compressed_bytes: usize, path: &Path) {
+/home/user/steno/src/gain.rs:34:    pub fn bytes_saved(&self) -> i64 {
+/home/user/steno/src/gain.rs:41:    pub fn percent_saved(&self) -> f64 {
+/home/user/steno/src/gain.rs:54:    fn tmp_path() -> PathBuf {
+/home/user/steno/src/gain.rs:62:    fn test_default_zeros() {
+/home/user/steno/src/gain.rs:70:    fn test_record_and_reload() {
+/home/user/steno/src/gain.rs:87:    fn test_growth_is_reported_as_negative() {
+/home/user/steno/src/gain.rs:97:    fn test_missing_file_returns_default() {
+/home/user/steno/src/config.rs:12:pub fn config_dir() -> PathBuf {
+/home/user/steno/src/config.rs:22:pub fn dicts_dir() -> PathBuf {
+/home/user/steno/src/config.rs:27:pub fn personal_dict_path() -> PathBuf {
+/home/user/steno/src/config.rs:32:pub fn gain_path() -> PathBuf {
+/home/user/steno/src/config.rs:37:pub fn usage_path() -> PathBuf {
+/home/user/steno/src/config.rs:42:pub fn ensure_dirs() -> std::io::Result<()> {
+/home/user/steno/src/config.rs:51:    fn test_config_dir_is_absolute() {
+/home/user/steno/src/config.rs:57:    fn test_dicts_dir_is_under_config() {
+/home/user/steno/src/config.rs:67:    fn test_personal_dict_is_toml() {
+/home/user/steno/src/mcp/server.rs:28:    fn steno_compress(
+/home/user/steno/src/mcp/server.rs:42:    fn steno_decompress(
+/home/user/steno/src/mcp/server.rs:52:    fn steno_stats(
+/home/user/steno/src/mcp/server.rs:72:    fn get_info(&self) -> ServerInfo {
+/home/user/steno/src/mcp/server.rs:82:pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
+/home/user/steno/src/mcp/server.rs:111:    fn test_server_reports_its_own_name_and_version() {
+/home/user/steno/src/pack/format.rs:65:    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+/home/user/steno/src/pack/format.rs:82:pub(crate) fn checksum(text: &str) -> String {
+/home/user/steno/src/pack/format.rs:87:fn push_ref(out: &mut String, marker: char, index: usize) {
+/home/user/steno/src/pack/format.rs:93:fn needs_terminator(next: Option<char>) -> bool {
+/home/user/steno/src/pack/format.rs:99:pub(crate) fn render_line(out: &mut String, segs: &[Seg<'_>], marker: char) -> bool {
+/home/user/steno/src/pack/format.rs:121:pub(crate) fn render_legend_line(out: &mut String, marker: char, index: usize, value: &str) {
+/home/user/steno/src/pack/format.rs:128:fn push_header(out: &mut String, marker: &str, sum: Option<&str>, note: Option<bool>) {
+/home/user/steno/src/pack/format.rs:154:pub(crate) fn render(marker: char, legend: &[&str], lines: &[Vec<Seg<'_>>], note: bool, sum: Option<&str>) -> String {
+/home/user/steno/src/pack/format.rs:176:pub(crate) fn render_raw(text: &str, sum: Option<&str>) -> String {
+/home/user/steno/src/pack/format.rs:194:fn bad(why: &str) -> UnpackError {
+/home/user/steno/src/pack/format.rs:198:fn parse_header(line: &str) -> Result<Header, UnpackError> {
+/home/user/steno/src/pack/format.rs:233:pub fn unpack(packed: &str) -> Result<Cow<'_, str>, UnpackError> {
+/home/user/steno/src/pack/format.rs:277:fn expand(body: &str, marker: char, legend: &[&str]) -> Result<String, UnpackError> {
+/home/user/steno/src/pack/format.rs:307:    fn plain_text_passes_through() {
+/home/user/steno/src/pack/format.rs:313:    fn expands_aliases_and_drops_terminators() {
+/home/user/steno/src/pack/format.rs:319:    fn raw_header_returns_the_body_as_it_is() {
+/home/user/steno/src/pack/format.rs:326:    fn rejects_broken_input() {
+/home/user/steno/src/pack/format.rs:339:    fn checksum_catches_a_changed_body() {
+/home/user/steno/src/pack/format.rs:348:    fn render_writes_terminators_only_where_needed() {
+/home/user/steno/src/pack/tokens.rs:9:    fn count(&self, text: &str) -> usize;

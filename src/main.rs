@@ -10,11 +10,12 @@ const BIN: &str = env!("CARGO_BIN_NAME");
 #[derive(Parser)]
 #[command(
     name = env!("CARGO_BIN_NAME"),
-    about = "Shorten text with a phrase dictionary and restore it exactly (experimental)",
-    long_about = "Shorten text with a phrase dictionary and restore it exactly.\n\n\
-        Experimental. On ordinary text the output is about the same size as the input, \
-        and measured in LLM tokens it does not save anything yet. See the README for \
-        measured results.",
+    about = "Shorten repetitive text for LLMs, only when it saves tokens, and restore it exactly (experimental)",
+    long_about = "Shorten repetitive text before it goes into an LLM, and restore it exactly.\n\n\
+        `pack` gives text that repeats within one input a short alias and keeps the result \
+        only if it has fewer tokens. `unpack` restores the original byte for byte. \
+        `compress` and `decompress` are the older fixed phrase dictionary, which does not \
+        save tokens. Experimental: see the README for measured results.",
     after_help = "Packs and statistics are kept in your config folder. Set STENO_CONFIG_DIR to use another folder.",
     version
 )]
@@ -25,12 +26,38 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Compress text from stdin or a file
+    /// Shorten repetitive text with per-input aliases, if that saves tokens
+    #[command(long_about = "Shorten repetitive text with per-input aliases.\n\n\
+        Text that repeats within the input (path prefixes, repeated lines) gets a short \
+        alias, and a legend at the top says what each alias stands for. The result is \
+        kept only if it has fewer tokens than the input, counted with the o200k_base \
+        tokenizer and with the legend included. Otherwise the input is written out \
+        unchanged. `unpack` restores the original byte for byte.")]
+    Pack {
+        /// Input file (omit to read from stdin)
+        file: Option<std::path::PathBuf>,
+        /// Leave the checksum out of the header (saves a few tokens; damage to
+        /// the packed text is then not detected on unpack)
+        #[arg(long)]
+        no_checksum: bool,
+        /// Leave the one-sentence explanation for the reader out of the header
+        #[arg(long)]
+        no_note: bool,
+        /// Print token counts and the aliases to stderr
+        #[arg(long)]
+        stats: bool,
+    },
+    /// Restore text written by `pack`
+    Unpack {
+        /// Input file (omit to read from stdin)
+        file: Option<std::path::PathBuf>,
+    },
+    /// Shorten text with the fixed phrase dictionary (older mode; does not save tokens)
     Compress {
         /// Input file (omit to read from stdin)
         file: Option<std::path::PathBuf>,
     },
-    /// Decompress steno-compressed text from stdin or a file
+    /// Restore text written by `compress`
     Decompress {
         /// Input file (omit to read from stdin)
         file: Option<std::path::PathBuf>,
@@ -149,6 +176,40 @@ fn pack_file_name(name: &str) -> Option<String> {
     plain.then(|| format!("{}.toml", stem))
 }
 
+/// One line that says what `pack` did, in tokens.
+fn pack_summary(input: &str, packed: &steno::pack::Packed) -> String {
+    use steno::pack::{Skipped, TokenCounter};
+    let counter = steno::pack::O200k;
+    let (before, after) = match packed.tokens {
+        Some(tokens) => (tokens.before, tokens.after),
+        None => (counter.count(input), counter.count(&packed.text)),
+    };
+    let name = counter.name();
+    match packed.skipped {
+        None => format!(
+            "{name} tokens: {before} -> {after} ({:.1}% smaller), {} aliases",
+            100.0 * (before - after) as f64 / before as f64,
+            packed.aliases.len()
+        ),
+        Some(reason) => {
+            let why = match reason {
+                Skipped::TooSmall => "the text is too short for a legend to pay for itself",
+                Skipped::TooLarge => "the text is larger than the size limit",
+                Skipped::NoFreeMarker => "every marker character already occurs in the text",
+                Skipped::NothingToAlias => "nothing repeats often enough",
+                Skipped::NotSmallerEnough => {
+                    "the packed form was not smaller by the required margin"
+                }
+            };
+            if packed.changed {
+                format!("{name} tokens: {before} -> {after}; not packed ({why}), wrapped because the text itself begins with a steno header")
+            } else {
+                format!("{name} tokens: {before}; left unchanged ({why})")
+            }
+        }
+    }
+}
+
 fn main() {
     let cli = Cli::parse();
 
@@ -180,6 +241,36 @@ fn main() {
             let input = read_input(file).unwrap_or_else(|e| die(e));
             let codec = build_codec();
             match codec.decompress(&input) {
+                Ok(out) => write_out(&out).unwrap_or_else(|e| stop_on_write_error(e)),
+                Err(e) => die(e),
+            }
+        }
+
+        Commands::Pack {
+            file,
+            no_checksum,
+            no_note,
+            stats,
+        } => {
+            let input = read_input(file).unwrap_or_else(|e| die(e));
+            let options = steno::pack::PackOptions {
+                checksum: !no_checksum,
+                note: !no_note,
+                ..Default::default()
+            };
+            let packed = steno::pack::pack(&input, &options);
+            if stats {
+                eprintln!("{}", pack_summary(&input, &packed));
+                for (i, alias) in packed.aliases.iter().enumerate() {
+                    eprintln!("  {:>2}  used {:>4}x  {}", i + 1, alias.uses, alias.value);
+                }
+            }
+            write_out(&packed.text).unwrap_or_else(|e| stop_on_write_error(e));
+        }
+
+        Commands::Unpack { file } => {
+            let input = read_input(file).unwrap_or_else(|e| die(e));
+            match steno::pack::unpack(&input) {
                 Ok(out) => write_out(&out).unwrap_or_else(|e| stop_on_write_error(e)),
                 Err(e) => die(e),
             }

@@ -1,33 +1,161 @@
 # steno
 
-An experiment in shortening text before it goes into an LLM, with exact restore.
+Shortens repetitive text before it goes into an LLM, keeps the result only when it really has fewer tokens, and restores the original byte for byte.
 
 > [!IMPORTANT]
-> **Measured in real tokens, steno does not save anything yet.** On the benchmark in this repository it adds 2 to 3% tokens, and shrinks bytes by 0 to 4% in total. What does work: `decompress` returns your original text byte for byte. A different approach is being tested. See [Measured results](#measured-results) and [What comes next](#what-comes-next).
+> **What is measured:** on 13 real tool outputs (file listings, search results, a lock file, build and test logs) `pack` gives 11% fewer tokens in total, between 0 and 34% per file, and it never makes a text larger. On prose and source code it changes nothing.
+>
+> **What is not measured yet:** whether a model answers as well from packed text as from the original. Until that test is published, treat steno as an experiment.
 
 The crate and the command are called **`deemuk`**. The crate named `steno` on crates.io is an unrelated project.
 
 ---
 
-## What it does today
+## What it does
 
-steno replaces common phrases with short codes from a dictionary, and can turn the result back into the exact original.
+`pack` looks for text that repeats inside one input, such as a long path prefix or a repeated line. Each repeat gets a short alias, and a legend at the top says what every alias stands for.
 
 ```console
-$ echo "in order to succeed you must for example practice" | deemuk compress
-[steno:v2:dict=a5b11cd1]
-→ succeed you must e.g. practice
+$ find /home/user/steno -type f | sort | deemuk pack --no-checksum
+[steno:3 §] Each §N below stands for the text listed after §N= here.
+§1=/home/user/steno
+
+§1/.cargo/config.toml
+§1/.gitattributes
+§1/.github/ISSUE_TEMPLATE/bug_report.md
+§1/.github/ISSUE_TEMPLATE/dictionary_pack.md
+...
 ```
 
-The first line is a header. It records which dictionaries were used, so `decompress` can refuse to restore with the wrong ones.
+`deemuk unpack` turns that back into the exact original.
 
-Two marks make the result reversible. `^` before a code means the phrase started with a capital letter. `~` before a word means it already looked like a code in your text, so it is left alone when restoring.
+Four rules hold for every input:
+
+1. **Exact.** `unpack` returns the original byte for byte. `pack` checks this itself on every run before it prints a packed form.
+2. **Never worse.** The packed form, legend and header included, is counted with a real tokenizer (`o200k_base`). If it is not at least 5% and 16 tokens smaller, the input is printed unchanged, with no header.
+3. **Stable.** The same input always gives the same output.
+4. **Nothing else.** No network, no files written, no state kept between runs.
+
+And three rules keep the result readable:
+
+- **An alias stands for a whole unit.** It starts and ends at a space, a path separator, a quote, a bracket or one of `= : , ; |`. It never cuts into a word, a dotted name or a file extension.
+- **Some text is never aliased:** hashes, numbers of six digits or more, text that is mostly digits, and version numbers that stand on their own (`1.0.230`). A version inside a directory name, as in `/usr/lib/python3.11/site-packages`, can be part of an aliased path.
+- **No near twins in the legend.** If two candidates differ in one character, or only in digits, only the first gets an alias.
 
 ## Measured results
 
-Version 2.0.0, nine short texts from [`bench/corpus`](bench/corpus), tokens counted with OpenAI's `o200k_base` tokenizer. The header is included. Negative means smaller.
+Tokens counted with OpenAI's `o200k_base` tokenizer. Header and legend are included. Negative means smaller.
 
-Core dictionary only:
+`pack` on real tool output, from [`bench/corpus/tool-output`](bench/corpus/tool-output):
+
+| File | Bytes | After | Change | Tokens | After | Change |
+|---|---:|---:|---:|---:|---:|---:|
+| `cargo-build.txt` | 3,194 | 3,194 | +0.0% | 1,255 | 1,255 | +0.0% |
+| `cargo-lock.txt` | 37,114 | 27,288 | -26.5% | 14,078 | 11,844 | -15.9% |
+| `cargo-metadata.json` | 9,025 | 7,510 | -16.8% | 1,671 | 1,381 | -17.4% |
+| `cargo-test.txt` | 7,377 | 6,295 | -14.7% | 1,967 | 1,785 | -9.3% |
+| `cargo-tree.txt` | 8,703 | 8,703 | +0.0% | 3,353 | 3,353 | +0.0% |
+| `dpkg-list.txt` | 19,694 | 19,694 | +0.0% | 4,617 | 4,617 | +0.0% |
+| `find-absolute.txt` | 2,159 | 1,538 | -28.8% | 660 | 526 | -20.3% |
+| `find-node-modules.txt` | 7,495 | 3,976 | -47.0% | 2,049 | 1,357 | -33.8% |
+| `git-log-stat.txt` | 4,755 | 4,755 | +0.0% | 1,236 | 1,236 | +0.0% |
+| `git-ls-files.txt` | 1,139 | 1,139 | +0.0% | 330 | 330 | +0.0% |
+| `grep-absolute.txt` | 13,065 | 10,516 | -19.5% | 3,956 | 3,371 | -14.8% |
+| `grep-relative.txt` | 10,515 | 8,855 | -15.8% | 3,202 | 2,884 | -9.9% |
+| `pip-list.txt` | 3,197 | 3,197 | +0.0% | 1,011 | 1,011 | +0.0% |
+| **Total** | 127,432 | 106,660 | -16.3% | 39,385 | 34,950 | -11.3% |
+
+Several of these files were in use while the rules were being worked out, so this is not a result on unseen text; run the script on your own output before you trust it. Six of the thirteen files come back unchanged. That is the "never worse" rule at work: package tables, dependency trees and build logs repeat little except version numbers, which steno does not touch.
+
+`pack` on the nine prose and code texts in [`bench/corpus`](bench/corpus): every file comes back unchanged, 4,966 tokens before and after. Prose does not repeat long phrases often enough for a legend to pay for itself.
+
+Counted with the older `cl100k_base` tokenizer the tool-output total is 10.8% smaller. The two tokenizers agree closely here, but other model families split text differently, and the "never worse" decision is made with `o200k_base` only.
+
+Reproduce it:
+
+```bash
+pip install tiktoken
+cargo build --release
+python3 bench/tokens.py                # every table in this README
+python3 bench/tokens.py your-file.txt  # your own text
+```
+
+## What is not known yet
+
+- **Whether models read packed text as well as the original.** steno can prove that its own `unpack` restores every byte. It cannot prove that a model looking at `§1/src/main.rs` understands it as well as the full path. Other projects that tried aliasing ran into trouble on structured text. A reading test for steno's format is planned and will be published whichever way it goes.
+- **What it does to a bill.** Input that is sent again on every turn of a conversation is usually billed at a cached rate, and tool output is a small share of what a coding assistant sends. Fewer tokens in one tool result is not the same as a smaller bill. The honest claim is room: repetitive output takes less of the context window.
+- **Token counts for model families without a public tokenizer.**
+
+## When not to use steno
+
+- **On prose, chat or source code.** `pack` hands them back unchanged.
+- **On text a model will edit.** An edit needs the exact original text in front of the model.
+- **To store or send files.** `gzip -9` makes each benchmark text 39 to 65% smaller. steno is for text a model reads, not for archives.
+- **For context you send again and again.** Your provider's prompt caching bills repeated input at a fraction of the normal price, with no change to the text.
+
+## Install
+
+```bash
+cargo install --git https://github.com/deemuk123/steno
+```
+
+`cargo install deemuk` installs 1.1.0 from crates.io, which is older: it has no `pack`, its restore is not exact, and its documentation claims savings that were never measured in tokens. The prebuilt v1.0.0 release binaries are older still, and their command is `steno`.
+
+## Usage
+
+```bash
+deemuk pack listing.txt > listing.packed   # or: some-command | deemuk pack
+deemuk unpack listing.packed               # prints the exact original
+deemuk pack --stats listing.txt >/dev/null # token counts and the aliases, on stderr
+```
+
+| Option | Effect |
+|---|---|
+| `--no-checksum` | Leave the checksum out of the header. Saves a few tokens; use it for text that goes straight to a model. |
+| `--no-note` | Leave out the sentence in the header that explains the aliases to the reader. |
+| `--stats` | Print token counts and the legend to stderr. |
+
+By default the header carries a checksum of the original (`sum=` followed by eight hex digits), and `unpack` stops with an error if the packed text was changed after it was written.
+
+Text that `pack` left unchanged has no header, and `unpack` prints such text as it is. So `unpack` can always be run on the output of `pack`.
+
+### As a library
+
+Add `deemuk` to `Cargo.toml`. The library is imported as `steno`.
+
+```rust
+use steno::pack::{pack, unpack, PackOptions};
+
+let listing: String = (0..40).map(|i| format!("/home/user/project/src/file{i}.rs\n")).collect();
+let packed = pack(&listing, &PackOptions::default());
+assert!(packed.changed);
+assert_eq!(unpack(&packed.text).unwrap(), listing);
+```
+
+`pack_with` takes any `TokenCounter`, so the "never worse" decision can be made with a tokenizer of your choice.
+
+### The format
+
+```text
+[steno:3 § sum=1a2b3c4d] Each §N below stands for the text listed after §N= here.
+§1=/home/user/steno
+§2=src/pack
+
+§1/§2/mod.rs
+```
+
+- Line 1 is the header: format version 3, the marker character, an optional checksum, then a note the decoder ignores.
+- The legend follows, one alias per line, numbered from 1. A value never contains a line break.
+- One empty line ends the legend. The rest is the body, with one line per line of the original.
+- The marker is chosen for each input: a character that occurs nowhere in the original, so the body needs no escaping.
+- If the original continues with a digit or a `;` right after an alias, the encoder writes a `;` after the number and the decoder drops it.
+- `[steno:3 raw]` is a header with no legend and an untouched body. `pack` writes it only for input that itself begins with a steno header, so that such text can still be restored. It is the one case where the output is a few tokens larger than the input.
+
+## The older dictionary mode
+
+Before `pack`, steno replaced common English phrases with short codes from a fixed dictionary. That mode is still here as `compress` and `decompress`, and it restores exactly, but measured in tokens it makes text slightly larger. It is frozen: no new work goes into it.
+
+Core dictionary only, on the nine texts in [`bench/corpus`](bench/corpus):
 
 | File | Bytes | After | Change | Tokens | After | Change |
 |---|---:|---:|---:|---:|---:|---:|
@@ -42,102 +170,32 @@ Core dictionary only:
 | `tech_explainer.txt` | 1,895 | 1,918 | +1.2% | 342 | 360 | +5.3% |
 | **Total** | 21,594 | 21,590 | -0.0% | 4,966 | 5,096 | +2.6% |
 
-With the three packs in [`dictionaries/community`](dictionaries/community) installed, the total is 21,594 to 20,804 bytes (-3.7%) and 4,966 to 5,050 tokens (+1.7%). One file gets cheaper in tokens: `clinical.txt`, by 2.5%.
-
-Why bytes and tokens disagree: a tokenizer already stores a common phrase such as "in order to" in very few tokens, and an unusual code such as `fthrmr:` can take more tokens than the word it replaces. The header costs about 14 tokens on its own.
-
-Reproduce it:
-
-```bash
-pip install tiktoken
-cargo build --release
-python3 bench/tokens.py                # the table above
-python3 bench/tokens.py your-file.md   # your own text
-```
-
-## When not to use steno
-
-- **To save LLM tokens today.** It does not, as the table shows.
-- **To store or send files.** `gzip -9` makes each benchmark text 39 to 65% smaller (try `gzip -9 -c bench/corpus/chat.txt | wc -c`), and larger files shrink more. steno makes the set 0 to 4% smaller in total, handles UTF-8 text only, and has no checksum.
-- **For context you send again and again.** Your provider's prompt caching bills repeated input at a fraction of the normal price, with no change to the text.
-- **On text already in a conversation.** The MCP tools take text the model has already read, so they cannot reduce what it costs.
-
-## Install
-
-```bash
-cargo install --git https://github.com/deemuk123/steno
-```
-
-`cargo install deemuk` installs 1.1.0 from crates.io, which is older: its restore is not exact and its documentation claims savings that were never measured in tokens. The prebuilt v1.0.0 release binaries are older still, and their command is `steno`.
-
-## Usage
+With the three packs in [`dictionaries/community`](dictionaries/community) installed, the total is 4,966 to 5,050 tokens (+1.7%). A tokenizer already stores a common phrase such as "in order to" in very few tokens, and an unusual code can take more tokens than the word it replaces.
 
 ```bash
 deemuk compress notes.md > notes.steno     # or: cat notes.md | deemuk compress
 deemuk decompress notes.steno              # prints the exact original
 deemuk stats notes.md                      # sizes before and after, in bytes
-deemuk gain                                # running total over every compress
+deemuk dict list                           # installed dictionary packs
 ```
 
-`stats` and `gain` report bytes, and show growth as a negative saving.
+A pack is a TOML file with a `[meta]` block and an `[entries]` table of `"phrase" = "code"`. See [`docs/contributing-dictionaries.md`](docs/contributing-dictionaries.md). Packs and statistics live in your config folder; set `STENO_CONFIG_DIR` to use another one. `deemuk learn` and `deemuk suggest` propose personal dictionary entries and are unfinished.
 
-### Dictionary packs
-
-```bash
-deemuk dict list
-deemuk dict add ./dictionaries/community/steno-dict-code.toml
-deemuk dict remove steno-dict-code
-deemuk dict personal-add "your long phrase" "ylp"
-```
-
-A pack is a TOML file with a `[meta]` block and an `[entries]` table of `"phrase" = "code"`. See [`docs/contributing-dictionaries.md`](docs/contributing-dictionaries.md).
-
-`deemuk learn <file>` records which phrases occur often in a file, and `deemuk suggest` lists candidates for your personal dictionary. It counts phrases across punctuation and line breaks, so some suggestions can never match, and it can propose codes that are ordinary words, which makes other text longer. Treat it as unfinished.
-
-Packs and statistics live in your config folder. Set `STENO_CONFIG_DIR` to try packs in a separate folder without touching your own setup.
-
-### MCP server
-
-```bash
-claude mcp add steno -- deemuk serve
-```
-
-or, in an MCP config file:
-
-```json
-{ "mcpServers": { "steno": { "command": "deemuk", "args": ["serve"] } } }
-```
-
-It offers `steno_compress`, `steno_decompress` and `steno_stats`, each taking `{ "text": "..." }`. Read [When not to use steno](#when-not-to-use-steno) first: these tools cannot save context.
-
-### As a library
-
-Add `deemuk` to `Cargo.toml`. The library is imported as `steno`.
-
-```rust
-let codec = steno::build_codec();
-let packed = codec.compress("in order to test this").unwrap();
-assert_eq!(codec.decompress(&packed.text).unwrap(), "in order to test this");
-```
+`deemuk serve` starts an MCP server with `steno_compress`, `steno_decompress` and `steno_stats`. These tools take text the model has already read, so they cannot save context.
 
 ## Known limitations
 
-- **Output can be larger than input**, in bytes and usually in tokens.
-- **Restoring needs the same dictionaries** that were installed when the text was compressed. Adding a pack or a personal entry changes the dictionary, and text compressed before that stops with a "Dictionary mismatch" error until the change is undone.
-- **No integrity check.** If compressed text is edited, `decompress` cannot tell.
-- **Text compressed by 1.x** has to be decompressed by the version that wrote it, with the dictionaries it had. For 1.1.0: `cargo install deemuk --version 1.1.0 --root ./steno-1.1`, which keeps it apart from this version. For 1.0.0: the v1.0.0 release binaries. 1.1.0 cannot read 1.0.0 output. Version 2 stops with an error on both.
+- **The saving depends on the input.** Text without long repeats comes back unchanged.
+- **`pack` works line by line.** A repeat that spans a line break is not found, and an alias value is at most 400 bytes.
+- **Inputs over 1 MiB are returned unchanged.**
 - **UTF-8 text only.** Binary files are refused.
-- **`dict add` takes a local file** whose name ends in `.toml`, not a web address.
+- **The dictionary mode** has limits of its own: restoring needs the same dictionaries that were installed when the text was compressed, there is no integrity check, and text compressed by 1.x has to be decompressed by the version that wrote it.
 
 ## What comes next
 
-A fixed list of English phrases cannot beat a tokenizer that already encodes those phrases cheaply. Early experiments point somewhere else: finding what repeats inside each input (long paths, repeated lines, long identifiers) and giving it a short name for that input only. Unpublished prototypes looked promising on repetitive inputs such as file listings and lock files, and showed nothing on prose. Those prototypes and their inputs are not in this repository yet, so treat this as a hypothesis, not a result. Whether a model reads such text as well as the original is not yet tested either.
-
-The plan:
-
-1. An experiment on real inputs, with a public table and a pass mark: at least 10% fewer tokens on one class of input, legend included, with no drop in the answers a model gives.
-2. If it passes, a rebuild around that approach, with a self-describing format and a checksum, so restoring never depends on what is installed.
-3. If it fails, this README will say so.
+1. **A reading test.** The same questions asked of a model on original and on packed text, published with the token table, whichever way it goes.
+2. **A way to use it where tool output is produced,** so that a coding assistant's model sees the packed form of a long listing or search result without anyone running a command by hand.
+3. **A larger public set of real tool outputs,** so that other tools can be measured on the same texts.
 
 ## Contributing
 

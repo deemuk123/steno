@@ -2,7 +2,7 @@
 name = "deemuk"
 version = "2.0.0"
 edition = "2021"
-description = "Experimental: shorten text with a phrase dictionary and restore it exactly. Does not reduce LLM tokens yet."
+description = "Experimental: shorten repetitive text for LLMs with per-input aliases, only when it saves tokens, and restore it exactly."
 readme = "README.md"
 include = ["src/**", "dictionaries/**", "tests/**", "bench/**", "docs/**", "README.md", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md"]
 license = "MIT"
@@ -21,6 +21,7 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "io-std", "macros"
 rmcp = { version = "1", features = ["server", "transport-io", "macros"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+bpe-openai = "0.3"
 
 [lib]
 name = "steno"
