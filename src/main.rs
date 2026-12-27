@@ -62,9 +62,13 @@ enum Commands {
     #[command(
         long_about = "Set up Claude Code to pack long tool output before the model reads it.\n\n\
         Adds two hooks to Claude Code's settings file. After a shell command or a search, \
-        the output is packed if that saves tokens. Before any tool runs, an alias the model \
-        copied into the tool's input is written out in full. Nothing else in the file is \
-        changed, and a copy of the file as it was is kept next to it."
+        the output is packed if that saves tokens. Before a tool runs, an alias the model \
+        copied into a command, a path, a search or a subagent's prompt is written out in \
+        full. Text a tool writes into a file, and the input of tools steno does not know, \
+        are never changed. A command is stopped, and the model told why, when an alias in \
+        it stands for text a shell would not read as plain text.\n\n\
+        Nothing else in the settings file is changed, and the first time a copy of the \
+        file as it was is kept next to it."
     )]
     Init {
         /// Change this project's .claude/settings.json instead of your user settings
