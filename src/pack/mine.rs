@@ -127,6 +127,7 @@ pub(crate) fn mine(input: &str) -> Vec<Candidate<'_>> {
     let mut alive: Vec<u32> = (0..units.len() as u32).collect();
     let mut pending: HashMap<u64, Run> = HashMap::new();
     let mut found: HashMap<&str, u32> = HashMap::new();
+    let mut usable_runs: HashMap<u64, bool> = HashMap::new();
 
     let text_of = |start: u32, len: usize| -> &str {
         let first = units[start as usize];
@@ -150,8 +151,18 @@ pub(crate) fn mine(input: &str) -> Vec<Candidate<'_>> {
         // repeats just as often: the longer one says the same and saves more.
         if level > 1 {
             for &start in &alive {
-                let count = counts[&current[start as usize]].count;
+                let key = current[start as usize];
+                let count = counts[&key].count;
                 if count < 2 {
+                    continue;
+                }
+                // Only a run that may itself be aliased can stand in for its
+                // parts. Under a run with a hash in it, the parts around the
+                // hash stay candidates.
+                let usable = *usable_runs
+                    .entry(key)
+                    .or_insert_with(|| is_usable(text_of(start, level)));
+                if !usable {
                     continue;
                 }
                 for shorter in [start as usize, start as usize + 1] {
@@ -243,13 +254,16 @@ fn tidy(text: &str) -> Option<&str> {
     if text.len() < MIN_BYTES || text.len() > MAX_BYTES {
         return None;
     }
-    if text.chars().any(char::is_control) || text.contains("  ") {
-        return None;
-    }
-    if is_fragile(text) || has_bare_version(text) {
-        return None;
-    }
-    Some(text)
+    is_usable(text).then_some(text)
+}
+
+/// The content rules for a legend value: no control characters, no column
+/// gap, and none of the kinds of text that must stay in the body.
+fn is_usable(text: &str) -> bool {
+    !(text.chars().any(char::is_control)
+        || text.contains("  ")
+        || is_fragile(text)
+        || has_bare_version(text))
 }
 
 fn is_opener(c: char) -> bool {
@@ -419,6 +433,19 @@ mod tests {
         // Parts of the prefix that repeat exactly as often are not listed separately.
         assert!(
             !found.iter().any(|(t, _)| *t == "/home/user/project"),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn keeps_the_parts_around_a_hash() {
+        let input: String = (0..5)
+            .map(|i| format!("/tmp/work/78af181a-888a-5120-962f-18c8432b77ed/scratch/project/src/file{i}.rs\n"))
+            .collect();
+        let found = texts(&input);
+        assert!(found.contains(&("/scratch/project/src", 5)), "{found:?}");
+        assert!(
+            found.iter().all(|(t, _)| !t.contains("18c8432b77ed")),
             "{found:?}"
         );
     }
