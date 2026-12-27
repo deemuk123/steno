@@ -22,6 +22,7 @@ rmcp = { version = "1", features = ["server", "transport-io", "macros"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 bpe-openai = { version = "0.3", optional = true }
+serde_json = { version = "1", features = ["preserve_order"] }
 
 [features]
 default = ["o200k"]
@@ -41,4 +42,8 @@ required-features = ["o200k"]
 
 [[test]]
 name = "cli_pack"
+required-features = ["o200k"]
+
+[[test]]
+name = "hook_cli"
 required-features = ["o200k"]

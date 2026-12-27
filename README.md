@@ -110,6 +110,7 @@ cargo install --git https://github.com/deemuk123/steno
 deemuk pack listing.txt > listing.packed   # or: some-command | deemuk pack
 deemuk unpack listing.packed               # prints the exact original
 deemuk pack --stats listing.txt >/dev/null # token counts and the aliases, on stderr
+deemuk init                                # let Claude Code pack long tool output itself
 ```
 
 | Option | Effect |
@@ -124,6 +125,33 @@ By default the header carries a checksum of the original (`sum=` followed by eig
 Text that `pack` left unchanged has no header, and `unpack` prints such text as it is. So `unpack` can always be run on the output of `pack`. The other side of that: if the header line itself is cut off or damaged, `unpack` cannot tell the text was packed and prints it as it is, with a warning when it still looks packed. Use `--strict` where you know the text was packed. A byte-order mark in front of the header, which some Windows editors add, is ignored.
 
 `unpack` restores at most 64 MiB, so that a small crafted file cannot fill the memory.
+
+### With Claude Code
+
+`pack` only helps if the model reads the packed form, and nobody wants to run a command by hand for every listing. `deemuk init` connects steno to Claude Code through two hooks:
+
+- **After a shell command or a search,** the output is packed if that saves tokens, and the model reads the packed form. Output that would not get smaller is left exactly as it was.
+- **Before any tool runs,** an alias the model copied into the tool's input is written out in full. If the model types `cat §1/main.rs` after reading a packed listing, the command that runs has the real path.
+
+```bash
+deemuk init            # adds the two hooks to ~/.claude/settings.json
+deemuk init --print    # shows the new settings file without writing it
+deemuk init --project  # this project's .claude/settings.json instead
+deemuk doctor          # checks the setup and runs the hook on a sample
+deemuk uninstall       # takes the two hooks out again
+```
+
+`init` changes nothing else in the settings file and keeps a copy of the file as it was next to it (`settings.json.before-steno`). The hooks take effect in the next session. To switch them off without uninstalling, set `STENO_OFF=1` in the environment.
+
+What to know before you turn it on:
+
+- **It needs Claude Code 2.1.121 or newer,** the first version in which a hook can replace the output of a built-in tool. `deemuk doctor` checks this.
+- **Only shell output and search results are packed.** A file the model reads is never packed, because it may edit that file next and an edit needs the exact text. A file printed with `cat` in a shell command is shell output, though, and is packed if it repeats enough.
+- **The output of a failed command is not packed.** Claude Code does not let a hook replace it.
+- **Output over 256 KB is left alone,** and the hook gives up after 10 seconds. Whatever goes wrong inside it, the tool call goes on as if steno were not installed.
+- **Alias numbers go on through a session,** so `§3` means one thing from the first packed result to the last. To do that the hook keeps one small file per session in steno's config folder (`sessions/<session id>.json`) with the aliases it handed out, which are pieces of your tool output such as path prefixes. Files older than 14 days are removed, `uninstall` removes all of them, and nothing leaves your machine.
+- **If another hook of yours also rewrites tool input,** Claude Code uses one of the rewrites, not both.
+- **It has been tried, not measured.** In hand-run sessions on Claude Code 2.1.358 the model read a packed listing, opened the right file from it, and a command with an alias in it ran with the full path. Whether models work as well from packed output across many tasks is what the reading test is for.
 
 ### As a library
 
@@ -202,7 +230,7 @@ A pack is a TOML file with a `[meta]` block and an `[entries]` table of `"phrase
 ## What comes next
 
 1. **A reading test.** The same questions asked of a model on original and on packed text, published with the token table, whichever way it goes.
-2. **A way to use it where tool output is produced,** so that a coding assistant's model sees the packed form of a long listing or search result without anyone running a command by hand.
+2. **Hooks for other coding assistants,** and file lists and other tool results that are not plain text.
 3. **A larger public set of real tool outputs,** so that other tools can be measured on the same texts.
 
 ## Contributing

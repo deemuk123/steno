@@ -9,6 +9,8 @@
 - An alias always stands for a whole unit and never cuts through a time, a date or a grouped number. Hashes, long numbers, times and stand-alone version numbers are never aliased.
 - `pack` does a fixed amount of work for an input, so its output does not depend on the machine, and `unpack` restores at most 64 MiB (`unpack_with_limit` for another limit).
 - `unpack --strict` fails on text without a steno header.
+- **`init`, `doctor`, `uninstall` and `hook`: use steno from Claude Code.** `init` adds two hooks to Claude Code's settings. After a shell command or a search, the output is packed if that saves tokens; before any tool runs, an alias the model copied into the tool's input is written out in full. `doctor` checks the setup, `uninstall` removes it, and `STENO_OFF=1` switches it off.
+- Library: `steno::hook`, the logic behind the hook, for other programs that sit between a model and its tools.
 - Library: `steno::pack::{pack, pack_with, unpack, unpack_with_limit, PackOptions, TokenCounter}`. The built-in tokenizer is the cargo feature `o200k`, on by default.
 - `bench/corpus/tool-output`: thirteen real tool outputs. `bench/tokens.py` now measures `pack` on them: 39,385 to 35,089 tokens (-10.9%), with six files unchanged.
 
