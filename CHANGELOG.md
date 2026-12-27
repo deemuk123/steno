@@ -13,6 +13,7 @@
 - Library: `steno::hook`, the logic behind the hook, for other programs that sit between a model and its tools.
 - Library: `steno::pack::{pack, pack_with, unpack, unpack_with_limit, PackOptions, TokenCounter}`. The built-in tokenizer is the cargo feature `o200k`, on by default.
 - `bench/corpus/tool-output`: thirteen real tool outputs. `bench/tokens.py` now measures `pack` on them: 39,385 to 35,089 tokens (-10.9%), with six files unchanged.
+- `bench/reading.py`, a reading test: it asks a model the same checkable questions on original and on packed text and prints a table. First results are in `bench/README.md`.
 
 ### Fixed
 

@@ -85,7 +85,7 @@ python3 bench/tokens.py your-file.txt  # your own text
 
 ## What is not known yet
 
-- **Whether models read packed text as well as the original.** steno can prove that its own `unpack` restores every byte. It cannot prove that a model looking at `§1/src/main.rs` understands it as well as the full path. Other projects that tried aliasing ran into trouble on structured text. A reading test for steno's format is planned and will be published whichever way it goes.
+- **How well models work from packed text beyond looking things up.** steno can prove that its own `unpack` restores every byte. It cannot prove that a model looking at `§1/src/main.rs` understands it as well as the full path, and other projects that tried aliasing ran into trouble on structured text. A first reading test is in: 174 lookup questions on 7 tool outputs, each asked on the original and on the packed text, with two models. The large model answered all 174 the same on both. The small model found the right line as often, but gave 32 of its answers in the short form, with `§6` where the path belongs. Tasks of several steps have not been tested. The method, the numbers and how to run it on your own model are in [`bench/README.md`](bench/README.md#the-reading-test).
 - **What it does to a bill.** Input that is sent again on every turn of a conversation is usually billed at a cached rate, and tool output is a small share of what a coding assistant sends. Fewer tokens in one tool result is not the same as a smaller bill. The honest claim is room: repetitive output takes less of the context window.
 - **Token counts for model families without a public tokenizer.**
 
@@ -152,9 +152,9 @@ What to know before you turn it on:
 - **A command can be stopped.** An alias stands for text from tool output, and a shell does not read every character as plain text. If that text has a space, a quote, a `$` or the like, writing it into a command would change what the command does: a folder named `Application Support` turns one argument into two, and a file name with `$(...)` in it would run as code. steno then stops the command before it runs and tells the model which alias it was and what it stands for, so that the model sends the command again with the text written out and quoted. The same happens for `§1;2`, which is one word in packed text and two commands in a shell. Nothing else is ever stopped.
 - **Alias numbers go on through a session and none is used twice,** so `§3` means one thing from the first packed result to the last. To do that the hook keeps one small file per session in steno's config folder (`sessions/<session id>.json`) with the aliases it handed out, which are pieces of your tool output such as path prefixes. A session file holds the newest 5,000 aliases; older ones are no longer written out. Files older than 14 days are removed, and nothing leaves your machine. `uninstall` removes the session files once no steno hooks are left in your user settings or in the folder you run it in. It cannot see hooks you set up in other projects.
 - **A shell command is a command, whatever it holds.** If a command writes a file itself (`echo "see §1" > notes.txt`) and `§1` is an alias of the session, it is written out like any other. To mean the two characters themselves in a command, write `§''1`.
-- **An alias the model writes into a file stays there.** If the model copies `§1` into the text of an edit or of a new file, steno cannot tell it from a `§1` of your own and leaves it. An edit that searches for such text fails, and the model sees that. A new file would hold the short form.
+- **An alias the model writes into a file stays there.** If the model copies `§1` into the text of an edit or of a new file, steno cannot tell it from a `§1` of your own and leaves it. An edit that searches for such text fails, and the model sees that. A new file would hold the short form. In the reading test a small model left aliases in 32 of 174 answers, so watch for this with small models.
 - **If another hook of yours also rewrites tool input,** Claude Code uses one of the rewrites, not both.
-- **It has been tried, not measured.** In hand-run sessions on Claude Code 2.1.358 the model read a packed listing, opened the right file from it, and a command with an alias in it ran with the full path. A hook that stops a command was tried there with a test hook: the model received the reason word for word. Whether models work as well from packed output across many tasks is what the reading test is for.
+- **It has been tried by hand, and measured only on lookups.** In hand-run sessions on Claude Code 2.1.358 the model read a packed listing, opened the right file from it, and a command with an alias in it ran with the full path. A hook that stops a command was tried there with a test hook: the model received the reason word for word. The [reading test](bench/README.md#the-reading-test) covers looking things up in packed text. Whether models work as well from packed output across long tasks is not measured.
 
 ### As a library
 
@@ -226,13 +226,14 @@ A pack is a TOML file with a `[meta]` block and an `[entries]` table of `"phrase
 - **`pack` works line by line.** A repeat that spans a line break is not found, and an alias value is at most 400 bytes.
 - **Inputs over 1 MiB are returned unchanged.**
 - **The work is capped, not the time.** `pack` stops searching after a fixed amount of work, so the same input gives the same output on any machine. Typical tool output of a few hundred kilobytes takes well under a second. A text near 1 MiB takes about a second, and a few seconds if it is mostly long runs of one character such as `-----`, which the tokenizer is slow on. Very long single lines, such as minified JSON, are searched less deeply.
+- **A model may answer in the short form.** In the reading test a small model wrote `§6:48:…` instead of the full line in 32 of 174 answers. The hook writes an alias out again before a tool runs, but nothing does that for what a model says to you.
 - **Windows PowerShell 5.1** re-encodes piped text, which damages the marker character. Use files (`deemuk pack in.txt > out.txt` from `cmd`, or PowerShell 7).
 - **UTF-8 text only.** Binary files are refused.
 - **The dictionary mode** has limits of its own: restoring needs the same dictionaries that were installed when the text was compressed, there is no integrity check, and text compressed by 1.x has to be decompressed by the version that wrote it.
 
 ## What comes next
 
-1. **A reading test.** The same questions asked of a model on original and on packed text, published with the token table, whichever way it goes.
+1. **A wider reading test.** More models, and tasks of several steps instead of single lookups.
 2. **Hooks for other coding assistants,** and file lists and other tool results that are not plain text.
 3. **A larger public set of real tool outputs,** so that other tools can be measured on the same texts.
 
