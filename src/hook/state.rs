@@ -15,10 +15,11 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// Alias numbers stay at three digits or fewer, which keeps a reference at two
-/// tokens. Past this number the count starts again at 1 and old numbers are
-/// reused.
-const WRAP_AFTER: usize = 960;
+/// Most aliases one session file holds. A number is never handed out twice in
+/// a session, so that an alias the model copies late in a long session cannot
+/// be written out as something else. Past this many, the oldest are forgotten
+/// and are then left as the model wrote them.
+const REMEMBERED: usize = 5000;
 /// Session files untouched for this long are removed.
 const KEEP_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// How long to wait for another hook call of the same session.
@@ -62,12 +63,13 @@ impl SessionState {
             });
         }
         if let Some(last) = aliases.last() {
-            self.next = if last.number >= WRAP_AFTER {
-                1
-            } else {
-                last.number + 1
-            };
+            // Only ever upward, also when the numbers passed in are old ones.
+            self.next = self.next.max(last.number + 1);
             self.dirty = true;
+        }
+        if self.aliases.len() > REMEMBERED {
+            let extra = self.aliases.len() - REMEMBERED;
+            self.aliases.drain(..extra);
         }
     }
 
@@ -82,6 +84,17 @@ impl SessionState {
     /// True if any alias of this session was written with `marker`.
     pub fn uses_marker(&self, marker: char) -> bool {
         self.aliases.iter().any(|known| known.marker == marker)
+    }
+
+    /// Every marker character the session's aliases were written with.
+    pub fn markers(&self) -> Vec<char> {
+        let mut markers: Vec<char> = Vec::new();
+        for known in &self.aliases {
+            if !markers.contains(&known.marker) {
+                markers.push(known.marker);
+            }
+        }
+        markers
     }
 
     pub fn is_empty(&self) -> bool {
@@ -237,19 +250,30 @@ mod tests {
     }
 
     #[test]
-    fn numbers_go_up_and_start_again_before_four_digits() {
+    fn numbers_only_go_up_and_no_number_is_handed_out_twice() {
         let mut state = SessionState::default();
         assert_eq!(state.next_alias(), 1);
         state.remember('§', &[alias(1, "a"), alias(2, "b")]);
         assert_eq!(state.next_alias(), 3);
-        state.remember('§', &[alias(959, "y"), alias(960, "z")]);
-        assert_eq!(state.next_alias(), 1);
-        // A reused number points to its newest value only.
-        state.remember('¶', &[alias(1, "new")]);
-        assert_eq!(state.value('¶', 1), Some("new"));
-        assert_eq!(state.value('§', 1), None);
-        assert_eq!(state.value('§', 2), Some("b"));
+        state.remember('§', &[alias(999, "y"), alias(1000, "z")]);
+        assert_eq!(state.next_alias(), 1001);
+        assert_eq!(state.value('§', 1), Some("a"));
+        assert_eq!(state.value('§', 1000), Some("z"));
+        state.remember('¶', &[alias(1001, "other marker")]);
+        assert_eq!(state.value('¶', 1001), Some("other marker"));
+        assert_eq!(state.value('§', 1001), None);
         assert!(state.uses_marker('¶') && state.uses_marker('§') && !state.uses_marker('¿'));
+        assert_eq!(state.markers(), ['§', '¶']);
+
+        // A very long session forgets its oldest aliases and reuses nothing.
+        let mut state = SessionState::default();
+        for number in 1..=REMEMBERED + 10 {
+            state.remember('§', &[alias(number, "v")]);
+        }
+        assert_eq!(state.len(), REMEMBERED);
+        assert_eq!(state.next_alias(), REMEMBERED + 11);
+        assert_eq!(state.value('§', 10), None);
+        assert_eq!(state.value('§', 11), Some("v"));
     }
 
     #[test]
