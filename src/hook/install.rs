@@ -1,7 +1,11 @@
-//! Adding the hook to, and removing it from, Claude Code's settings file.
+//! Adding the hook to, and removing it from, an assistant's configuration.
 //!
-//! The functions here only change a settings document held in memory. Reading
-//! and writing the file is left to the caller, so that all of this can be
+//! For Claude Code the hook goes into the settings file next to whatever else
+//! is there. For GitHub Copilot CLI it is a hook file of its own, which
+//! steno writes and removes whole (see [`copilot`]).
+//!
+//! The functions here only build and change documents held in memory. Reading
+//! and writing files is left to the caller, so that all of this can be
 //! tested without touching anyone's real settings.
 
 use serde_json::{json, Map, Value};
@@ -288,6 +292,117 @@ pub fn add(settings: &mut Value, command: &str) -> Result<(), UnexpectedShape> {
     Ok(())
 }
 
+/// GitHub Copilot CLI: a hook file of steno's own.
+pub mod copilot {
+    use super::{named_like_us, read_single_quoted, single_quoted, TIMEOUT_SECONDS};
+    use serde_json::{json, Value};
+    use std::path::{Path, PathBuf};
+
+    /// The name of steno's hook file in a Copilot hooks folder.
+    pub const FILE_NAME: &str = "steno.json";
+
+    /// The events the hook file registers, with the tools each one matches.
+    /// Copilot matches the whole tool name. Output is replaced for the shell
+    /// and for search; before a tool runs, the hook is called for the tools
+    /// whose input it knows how to read, and for no others.
+    pub const EVENTS: [(&str, &str); 2] = [
+        (
+            "postToolUse",
+            "bash|read_bash|powershell|read_powershell|grep|rg|glob",
+        ),
+        (
+            "preToolUse",
+            "bash|powershell|view|create|edit|grep|glob|task",
+        ),
+    ];
+
+    /// The hook file Copilot CLI reads for every repository:
+    /// `~/.copilot/hooks/steno.json`, or under `COPILOT_HOME` if that is set.
+    pub fn user_file() -> Option<PathBuf> {
+        let home = match std::env::var_os("COPILOT_HOME").filter(|v| !v.is_empty()) {
+            Some(dir) => PathBuf::from(dir),
+            None => dirs::home_dir()?.join(".copilot"),
+        };
+        Some(home.join("hooks").join(FILE_NAME))
+    }
+
+    /// The folder whose `.github/hooks` Copilot CLI reads when it is started
+    /// in `folder`: the top of the repository that holds it, or the folder
+    /// itself outside any repository. A hook file further down in a
+    /// repository is never read.
+    pub fn project_root(folder: &Path) -> PathBuf {
+        folder
+            .ancestors()
+            .find(|above| above.join(".git").exists())
+            .unwrap_or(folder)
+            .to_path_buf()
+    }
+
+    /// The hook file shared with one repository, given its top folder.
+    pub fn project_file(root: &Path) -> PathBuf {
+        root.join(".github").join("hooks").join(FILE_NAME)
+    }
+
+    /// The command for bash. `program` is what [`super::program_text`] gave.
+    /// Copilot refuses a tool call when a hook that runs before it fails, so
+    /// this line cannot fail: if the program is gone it does nothing, and
+    /// whatever the program does, the line ends well.
+    pub fn bash_command(program: &str) -> String {
+        let quoted = single_quoted(program);
+        format!("if [ -x {quoted} ]; then {quoted} hook || true; fi")
+    }
+
+    /// The same for PowerShell, which reads four different characters as a
+    /// single quote. Inside a quoted text each of them is written twice.
+    pub fn powershell_command(program: &str) -> String {
+        let mut quoted = String::from("'");
+        for c in program.chars() {
+            if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+                quoted.push(c);
+            }
+            quoted.push(c);
+        }
+        quoted.push('\'');
+        format!("if (Test-Path -LiteralPath {quoted}) {{ & {quoted} hook }}; exit 0")
+    }
+
+    /// The whole hook file for this program.
+    pub fn hook_file(program: &str) -> Value {
+        let mut events = serde_json::Map::new();
+        for (event, matcher) in EVENTS {
+            events.insert(
+                event.into(),
+                json!([{
+                    "type": "command",
+                    "bash": bash_command(program),
+                    "powershell": powershell_command(program),
+                    "matcher": matcher,
+                    "timeoutSec": TIMEOUT_SECONDS,
+                }]),
+            );
+        }
+        json!({ "version": 1, "hooks": Value::Object(events) })
+    }
+
+    /// The program a hook file runs, if the file is steno's: exactly what
+    /// [`hook_file`] writes for that program, with nothing added, taken away
+    /// or changed. A file someone edited is theirs and is left alone.
+    ///
+    /// A later version that writes the file differently has to go on
+    /// recognizing this shape, or it will take its own older files for
+    /// someone else's.
+    pub fn program_in(file: &Value) -> Option<String> {
+        let line = file
+            .get("hooks")?
+            .get(EVENTS[0].0)?
+            .get(0)?
+            .get("bash")?
+            .as_str()?;
+        let (program, _) = read_single_quoted(line.strip_prefix("if [ -x ")?)?;
+        (named_like_us(&program) && *file == hook_file(&program)).then_some(program)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -447,6 +562,132 @@ mod tests {
             text_for_shells("/home/we\\ird/deemuk", false).unwrap(),
             "/home/we\\ird/deemuk"
         );
+    }
+
+    #[test]
+    fn the_copilot_hook_file_is_complete_and_recognized() {
+        let program = "/usr/local/bin/deemuk";
+        let file = copilot::hook_file(program);
+        let line =
+            "if [ -x '/usr/local/bin/deemuk' ]; then '/usr/local/bin/deemuk' hook || true; fi";
+        let powershell = "if (Test-Path -LiteralPath '/usr/local/bin/deemuk') { & '/usr/local/bin/deemuk' hook }; exit 0";
+        assert_eq!(
+            file,
+            json!({"version": 1, "hooks": {
+                "postToolUse": [{
+                    "type": "command", "bash": line, "powershell": powershell,
+                    "matcher": "bash|read_bash|powershell|read_powershell|grep|rg|glob", "timeoutSec": 10,
+                }],
+                "preToolUse": [{
+                    "type": "command", "bash": line, "powershell": powershell,
+                    "matcher": "bash|powershell|view|create|edit|grep|glob|task", "timeoutSec": 10,
+                }],
+            }})
+        );
+        assert_eq!(copilot::program_in(&file).as_deref(), Some(program));
+        let tools: Vec<&str> = crate::hook::copilot_expanded_tools().collect();
+        assert_eq!(copilot::EVENTS[1], ("preToolUse", tools.join("|").as_str()));
+
+        // Odd characters in the path survive the trip through both shells'
+        // quoting. PowerShell also takes a typographic apostrophe for a quote.
+        let odd = "C:/Users/O'Neil b/Tom\u{2019}s $x `y`/deemuk.exe";
+        assert_eq!(
+            copilot::bash_command(odd),
+            "if [ -x 'C:/Users/O'\\''Neil b/Tom\u{2019}s $x `y`/deemuk.exe' ]; then 'C:/Users/O'\\''Neil b/Tom\u{2019}s $x `y`/deemuk.exe' hook || true; fi"
+        );
+        assert_eq!(
+            copilot::powershell_command(odd),
+            "if (Test-Path -LiteralPath 'C:/Users/O''Neil b/Tom\u{2019}\u{2019}s $x `y`/deemuk.exe') { & 'C:/Users/O''Neil b/Tom\u{2019}\u{2019}s $x `y`/deemuk.exe' hook }; exit 0"
+        );
+        assert_eq!(
+            copilot::program_in(&copilot::hook_file(odd)).as_deref(),
+            Some(odd)
+        );
+        for folder in ["/a/ ]; then x/deemuk", "/a/it's/'/deemuk", "/a/b\\c/deemuk"] {
+            assert_eq!(
+                copilot::program_in(&copilot::hook_file(folder)).as_deref(),
+                Some(folder)
+            );
+        }
+    }
+
+    #[test]
+    fn a_copilot_hook_file_with_anything_changed_in_it_is_not_ours() {
+        let ours = copilot::hook_file("/usr/local/bin/deemuk");
+        let mut added = ours.clone();
+        added["hooks"]["sessionStart"] = json!([{"type": "command", "bash": "./scripts/hello.sh"}]);
+        let mut second = ours.clone();
+        second["hooks"]["preToolUse"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type": "command", "bash": "./scripts/check.sh"}));
+        let mut two_copies = ours.clone();
+        two_copies["hooks"]["preToolUse"][0]["bash"] =
+            json!(copilot::bash_command("/old/place/deemuk"));
+        let mut other_tool = ours.clone();
+        for event in ["preToolUse", "postToolUse"] {
+            other_tool["hooks"][event][0]["bash"] =
+                json!("if [ -x '/usr/bin/rtk' ]; then '/usr/bin/rtk' hook || true; fi");
+        }
+        // Edits by hand that leave the bash line as it was.
+        let mut own_powershell = ours.clone();
+        own_powershell["hooks"]["preToolUse"][0]["powershell"] = json!("& C:/mine/guard.ps1");
+        let mut own_setting = ours.clone();
+        own_setting["hooks"]["postToolUse"][0]["timeoutSec"] = json!(30);
+        let mut own_key = ours.clone();
+        own_key["mine"] = json!(true);
+        // A line made to look like steno's with something else run inside it.
+        let mut smuggled = ours.clone();
+        for event in ["preToolUse", "postToolUse"] {
+            smuggled["hooks"][event][0]["bash"] = json!(
+                "if [ -x '/opt/guard'; /opt/guard --check; '/x/deemuk' ]; then '/opt/guard'; /opt/guard --check; '/x/deemuk' hook || true; fi"
+            );
+        }
+        // A copy of the program under another name.
+        let renamed = copilot::hook_file("/usr/local/bin/steno");
+        for not_ours in [
+            added,
+            second,
+            two_copies,
+            other_tool,
+            own_powershell,
+            own_setting,
+            own_key,
+            smuggled,
+            renamed,
+            json!({"version": 1, "hooks": {}}),
+            json!({"version": 1}),
+            json!([]),
+        ] {
+            assert_eq!(copilot::program_in(&not_ours), None, "{not_ours}");
+        }
+    }
+
+    #[test]
+    fn the_folder_copilot_reads_project_hooks_from_is_the_top_of_the_repository() {
+        let root = std::env::temp_dir().join(format!("steno-root-{}", std::process::id()));
+        let deep = root.join("repo").join("sub").join("deep");
+        std::fs::create_dir_all(&deep).unwrap();
+        // Outside a repository it is the folder itself.
+        let alone = root.join("alone");
+        std::fs::create_dir_all(&alone).unwrap();
+        if copilot::project_root(&root) == root {
+            assert_eq!(copilot::project_root(&alone), alone);
+            std::fs::create_dir_all(root.join("repo").join(".git")).unwrap();
+            assert_eq!(copilot::project_root(&deep), root.join("repo"));
+            assert_eq!(copilot::project_root(&root.join("repo")), root.join("repo"));
+            // A worktree has a file named `.git`, not a folder.
+            std::fs::write(deep.join(".git"), "gitdir: elsewhere").unwrap();
+            assert_eq!(copilot::project_root(&deep), deep);
+        }
+        assert_eq!(
+            copilot::project_file(Path::new("/r")),
+            Path::new("/r")
+                .join(".github")
+                .join("hooks")
+                .join("steno.json")
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! The commands that connect steno to Claude Code: `hook`, `init`,
-//! `uninstall` and `doctor`.
+//! The commands that connect steno to a coding assistant: `hook`, `init`,
+//! `uninstall` and `doctor`, for Claude Code and for GitHub Copilot CLI.
 
 use crate::{die, BIN};
 use serde_json::Value;
@@ -37,10 +37,30 @@ pub fn hook() -> ! {
     });
     if let Ok(Some(answer)) = answer {
         let mut out = std::io::stdout().lock();
-        let _ = writeln!(out, "{answer}");
+        let _ = writeln!(out, "{}", ascii_json(&answer));
         let _ = out.flush();
     }
     std::process::exit(0);
+}
+
+/// `value` as JSON with every character outside ASCII written as a `\u`
+/// escape. The answer may pass through a shell or a console on its way to the
+/// assistant (PowerShell on Windows re-encodes what a program prints), and
+/// plain ASCII is the one thing none of them changes.
+fn ascii_json(value: &Value) -> String {
+    let text = value.to_string();
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            let mut units = [0u16; 2];
+            for unit in c.encode_utf16(&mut units) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    out
 }
 
 /// Handles an event with the state of the session it names. When the event
@@ -53,8 +73,11 @@ fn answer_event(event: &Value, sessions: &Path) -> (Option<Value>, Outcome) {
         .unwrap_or((None, Outcome::Unchanged))
 }
 
+/// Claude Code calls it `session_id`, Copilot CLI `sessionId`.
 fn session_of(event: &Value) -> Option<&str> {
-    event.get("session_id").and_then(Value::as_str)
+    ["session_id", "sessionId"]
+        .iter()
+        .find_map(|name| event.get(name)?.as_str())
 }
 
 fn settings_path(project: bool) -> PathBuf {
@@ -196,20 +219,36 @@ fn clean_windows_path(path: &Path) -> PathBuf {
     }
 }
 
-/// Every place this command can see in which steno's hooks are still set up:
-/// the user's settings and the settings of the folder it is run in. Hooks set
-/// up in other projects cannot be seen from here.
+/// Every place this command can see in which steno's hooks are still set up,
+/// for either assistant: the user's own configuration and that of the folder
+/// it is run in. Both assistants keep their sessions in the same folder.
+/// Hooks set up in other projects cannot be seen from here.
 fn still_set_up() -> Vec<PathBuf> {
     let mut places = Vec::new();
+    let here = std::env::current_dir().ok();
     if let Some(user) = install::user_settings_path() {
         places.push(user);
     }
-    if let Ok(here) = std::env::current_dir() {
-        let shared = install::project_settings_path(&here);
+    if let Some(here) = &here {
+        let shared = install::project_settings_path(here);
         places.push(shared.with_file_name("settings.local.json"));
         places.push(shared);
     }
     places.retain(|path| holds_our_hooks(path));
+
+    let mut hook_files = Vec::new();
+    if let Some(user) = install::copilot::user_file() {
+        hook_files.push(user);
+    }
+    if let Some(here) = &here {
+        hook_files.push(install::copilot::project_file(
+            &install::copilot::project_root(here),
+        ));
+    }
+    // A hook file someone changed by hand is not steno's to delete, but it
+    // may well still run the hook.
+    hook_files.retain(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains(BIN)));
+    places.extend(hook_files);
     places
 }
 
@@ -275,25 +314,329 @@ pub fn uninstall(project: bool) {
     }
 }
 
+fn copilot_file(project: bool) -> PathBuf {
+    if project {
+        let here = std::env::current_dir()
+            .unwrap_or_else(|e| die(format!("cannot find the current folder: {e}")));
+        install::copilot::project_file(&install::copilot::project_root(&here))
+    } else {
+        install::copilot::user_file().unwrap_or_else(|| die("cannot find your home folder"))
+    }
+}
+
+/// What is at the place of steno's Copilot hook file.
+enum CopilotFile {
+    Missing,
+    /// Written by steno, for the program at this path, and not changed since.
+    Ours {
+        text: String,
+        program: String,
+    },
+    /// Something else, or a steno file someone changed.
+    NotOurs,
+}
+
+fn read_copilot_file(path: &Path) -> CopilotFile {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return CopilotFile::Missing,
+        Err(e) => die(format!("cannot read {}: {e}", path.display())),
+    };
+    let program = serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|file| install::copilot::program_in(&file));
+    match program {
+        Some(program) => CopilotFile::Ours { text, program },
+        None => CopilotFile::NotOurs,
+    }
+}
+
+pub fn init_copilot(project: bool, print: bool) {
+    let path = copilot_file(project);
+    let text = render(&install::copilot::hook_file(&this_program()));
+    let flag = if project { " --project" } else { "" };
+    if print {
+        let _ = write!(std::io::stdout(), "{text}");
+        return;
+    }
+    match read_copilot_file(&path) {
+        CopilotFile::Ours { text: existing, .. } if existing == text => {
+            say!("Already set up in {}. Nothing to do.", path.display());
+            return;
+        }
+        CopilotFile::NotOurs => die(format!(
+            "{} is there already and is not a file {BIN} wrote, or was changed since. Nothing was changed. \
+             Move that file away, or add the hooks to it by hand: `{BIN} init --copilot{flag} --print` shows them.",
+            path.display()
+        )),
+        CopilotFile::Ours { .. } | CopilotFile::Missing => {}
+    }
+    write_settings(&path, &text);
+    say!("Wrote {} with two hooks:", path.display());
+    say!("  after a shell command or a search, the output is packed when that saves tokens");
+    say!("  before a tool runs, an alias the model copied into its command, path or search is written out in full");
+    say!("They take effect in the next GitHub Copilot CLI session. /env in a session lists the hooks it loaded.");
+    if project {
+        say!("Copilot CLI reads this folder's hooks when it is started anywhere in the repository, once you trust the folder.");
+        say!("The file names this copy of {BIN} by its full path, so it only works as it is on this machine.");
+    }
+    say!();
+    say!("Check it:      {BIN} doctor --copilot{flag}");
+    say!("Turn it off:   set {}=1 in the environment", hook::OFF_VAR);
+    say!("Remove it:     {BIN} uninstall --copilot{flag}");
+}
+
+pub fn uninstall_copilot(project: bool) {
+    let path = copilot_file(project);
+    match read_copilot_file(&path) {
+        CopilotFile::Missing => say!("No steno hook file at {}.", path.display()),
+        CopilotFile::NotOurs => say!(
+            "{} is not a file {BIN} wrote, or was changed since, so it is left alone. Delete it yourself if you want it gone.",
+            path.display()
+        ),
+        CopilotFile::Ours { .. } => {
+            std::fs::remove_file(&path)
+                .unwrap_or_else(|e| die(format!("cannot delete {}: {e}", path.display())));
+            say!("Deleted {}.", path.display());
+        }
+    }
+    delete_sessions();
+}
+
+/// Counts and prints the lines of a `doctor` run.
+struct Report {
+    problems: usize,
+}
+
+impl Report {
+    fn ok(&mut self, good: bool, text: String) {
+        say!("{} {text}", if good { "ok     " } else { "PROBLEM" });
+        self.problems += usize::from(!good);
+    }
+
+    /// Something worth knowing that is not wrong with the setup.
+    fn note(&mut self, text: String) {
+        say!("note    {text}");
+    }
+
+    fn start() -> (Report, Option<PathBuf>) {
+        let me = std::env::current_exe().and_then(|p| p.canonicalize()).ok();
+        say!(
+            "{BIN} {} at {}",
+            env!("CARGO_PKG_VERSION"),
+            me.as_ref().map_or("?".into(), |p| p.display().to_string())
+        );
+        say!();
+        (Report { problems: 0 }, me)
+    }
+
+    /// Runs the hook on made-up events, with throwaway session state.
+    fn try_the_hook(&mut self, copilot: bool) {
+        let scratch = std::env::temp_dir().join(format!("steno-doctor-{}", std::process::id()));
+        let listing =
+            |dir: &str| -> String { (0..40).map(|i| format!("{dir}/file_{i}.tsx\n")).collect() };
+        let after = |text: &str| {
+            if copilot {
+                serde_json::json!({
+                    "sessionId": "doctor", "toolName": "bash", "toolArgs": {"command": "find . -type f"},
+                    "toolResult": {"resultType": "success", "textResultForLlm": text},
+                })
+            } else {
+                serde_json::json!({
+                    "session_id": "doctor", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                    "tool_response": {"stdout": text, "stderr": "", "interrupted": false, "isImage": false},
+                })
+            }
+        };
+        let before = |command: &str| {
+            if copilot {
+                serde_json::json!({
+                    "sessionId": "doctor", "toolName": "bash", "toolArgs": {"command": command},
+                })
+            } else {
+                serde_json::json!({
+                    "session_id": "doctor", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                    "tool_input": {"command": command},
+                })
+            }
+        };
+
+        let dir = "/home/user/project/src/components/widgets";
+        let started = std::time::Instant::now();
+        let (answer, _) = answer_event(&after(&listing(dir)), &scratch);
+        let took = started.elapsed();
+        let packed = answer.as_ref().and_then(|a| {
+            if copilot {
+                a["modifiedResult"]["textResultForLlm"].as_str()
+            } else {
+                a["hookSpecificOutput"]["updatedToolOutput"]["stdout"].as_str()
+            }
+        });
+        let restores =
+            packed.is_some_and(|p| steno::pack::unpack(p).is_ok_and(|r| r == listing(dir)));
+        self.ok(
+            restores,
+            format!(
+                "a sample listing packs and restores exactly ({} ms)",
+                took.as_millis()
+            ),
+        );
+
+        let (answer, _) = answer_event(&before("cat §1/file_3.tsx"), &scratch);
+        let expanded = answer.is_some_and(|a| {
+            let command = if copilot {
+                &a["modifiedArgs"]["command"]
+            } else {
+                &a["hookSpecificOutput"]["updatedInput"]["command"]
+            };
+            *command == format!("cat {dir}/file_3.tsx")
+        });
+        self.ok(
+            expanded,
+            "an alias copied into a command is written out in full".into(),
+        );
+
+        answer_event(
+            &after(&listing("/home/user/My Project/src/components/widgets")),
+            &scratch,
+        );
+        let (answer, _) = answer_event(&before("cat §2/file_3.tsx"), &scratch);
+        let stopped = answer.is_some_and(|a| {
+            let decision = if copilot {
+                &a["permissionDecision"]
+            } else {
+                &a["hookSpecificOutput"]["permissionDecision"]
+            };
+            *decision == "deny"
+        });
+        self.ok(
+            stopped,
+            "a command is stopped, not changed, when the alias in it has a space".into(),
+        );
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// Where session state goes, the off switch, and the totals so far.
+    fn finish(mut self, assistant: &str) {
+        let sessions = state::sessions_dir();
+        let writable = std::fs::create_dir_all(&sessions).is_ok() && {
+            let probe = sessions.join(".doctor-probe");
+            let wrote = std::fs::write(&probe, "x").is_ok();
+            let _ = std::fs::remove_file(&probe);
+            wrote
+        };
+        self.ok(
+            writable,
+            format!("session files can be written to {}", sessions.display()),
+        );
+        if std::env::var_os(hook::OFF_VAR).is_some_and(|v| !v.is_empty()) {
+            self.ok(
+                false,
+                format!("{} is set, so the hooks do nothing", hook::OFF_VAR),
+            );
+        }
+
+        let totals = state::totals(&sessions);
+        say!();
+        say!(
+            "So far: {} session(s) with packed output, {} alias(es) handed out, {} written out again in tool inputs.",
+            totals["sessions"], totals["aliases"], totals["expansions"]
+        );
+        say!("This checks the setup. It does not prove that {assistant} applied a replacement in a real session;");
+        say!("for that, run a command with a long file listing in {assistant} and ask it to quote the first line it saw.");
+        if self.problems > 0 {
+            say!();
+            die(format!("{} problem(s) found", self.problems));
+        }
+    }
+}
+
+/// The Copilot CLI version the hooks were tried with.
+const TRIED_COPILOT: Version = (1, 0, 129);
+
+pub fn doctor_copilot(project: bool) {
+    let (mut report, me) = Report::start();
+    let flag = if project { " --project" } else { "" };
+
+    // 1. The hook file.
+    let path = copilot_file(project);
+    let fix = format!("Run: {BIN} init --copilot{flag}");
+    match read_copilot_file(&path) {
+        CopilotFile::Missing => report.ok(false, format!("{} is not there. {fix}", path.display())),
+        CopilotFile::NotOurs => report.ok(
+            false,
+            format!(
+                "{} is not a file {BIN} wrote, or was changed since. Move it away, then: {BIN} init --copilot{flag}",
+                path.display()
+            ),
+        ),
+        CopilotFile::Ours { program, .. } => {
+            let program = PathBuf::from(program);
+            if !program.is_file() {
+                report.ok(
+                    false,
+                    format!(
+                        "{} points to a program that is not there: {}. {fix}",
+                        path.display(),
+                        program.display()
+                    ),
+                );
+            } else if program.canonicalize().ok() != me {
+                report.ok(
+                    false,
+                    format!(
+                        "{} runs another copy of {BIN}: {}. {fix}",
+                        path.display(),
+                        program.display()
+                    ),
+                );
+            } else {
+                report.ok(true, format!("both hooks are set up in {}", path.display()));
+            }
+        }
+    }
+
+    // 2. Copilot CLI itself. The oldest version that lets a hook replace a
+    //    tool's result is not documented, so an older one is a note, not a problem.
+    match version_of(&["copilot", "copilot.cmd"]) {
+        None => report.ok(
+            false,
+            "could not run `copilot --version`. Is GitHub Copilot CLI installed and on your PATH?"
+                .into(),
+        ),
+        Some((text, None)) => report.note(format!(
+            "could not read a version number from `copilot --version`: {text}"
+        )),
+        Some((_, Some(version))) => {
+            let (a, b, c) = TRIED_COPILOT;
+            report.ok(
+                true,
+                format!(
+                    "GitHub Copilot CLI {}.{}.{} (the hooks were tried with {a}.{b}.{c}{})",
+                    version.0,
+                    version.1,
+                    version.2,
+                    if version < TRIED_COPILOT {
+                        "; if output is not packed, update Copilot CLI"
+                    } else {
+                        ""
+                    }
+                ),
+            );
+        }
+    }
+
+    report.try_the_hook(true);
+    report.finish("GitHub Copilot CLI");
+}
+
 /// Oldest Claude Code that lets a hook replace the output of built-in tools.
 type Version = (u64, u64, u64);
 
 const MIN_CLAUDE_CODE: Version = (2, 1, 121);
 
 pub fn doctor(project: bool) {
-    let mut problems = 0;
-    let mut ok = |good: bool, text: String| {
-        say!("{} {text}", if good { "ok     " } else { "PROBLEM" });
-        problems += usize::from(!good);
-    };
-
-    let me = std::env::current_exe().and_then(|p| p.canonicalize()).ok();
-    say!(
-        "{BIN} {} at {}",
-        env!("CARGO_PKG_VERSION"),
-        me.as_ref().map_or("?".into(), |p| p.display().to_string())
-    );
-    say!();
+    let (mut report, me) = Report::start();
 
     // 1. The settings file.
     let path = settings_path(project);
@@ -301,7 +644,7 @@ pub fn doctor(project: bool) {
     let installed = install::installed(&settings);
     for (event, matcher) in install::EVENTS {
         match installed.iter().find(|(e, _, _)| e == event) {
-            None => ok(
+            None => report.ok(
                 false,
                 format!(
                     "{event} hook is not in {}. Run: {BIN} init{}",
@@ -314,18 +657,18 @@ pub fn doctor(project: bool) {
                 let exists = program.as_ref().is_some_and(|p| p.is_file());
                 let same = program.as_ref().and_then(|p| p.canonicalize().ok()) == me;
                 if !exists {
-                    ok(false, format!("{event} hook points to a program that is not there: {command}. Run: {BIN} init"));
+                    report.ok(false, format!("{event} hook points to a program that is not there: {command}. Run: {BIN} init"));
                 } else if !same {
-                    ok(
+                    report.ok(
                         false,
                         format!(
                             "{event} hook runs another copy of {BIN}: {command}. Run: {BIN} init"
                         ),
                     );
                 } else if found_matcher != matcher {
-                    ok(false, format!("{event} hook matches \"{found_matcher}\" instead of \"{matcher}\". Run: {BIN} init"));
+                    report.ok(false, format!("{event} hook matches \"{found_matcher}\" instead of \"{matcher}\". Run: {BIN} init"));
                 } else {
-                    ok(
+                    report.ok(
                         true,
                         format!("{event} hook is set up in {}", path.display()),
                     );
@@ -335,18 +678,18 @@ pub fn doctor(project: bool) {
     }
 
     // 2. Claude Code itself.
-    match claude_code_version() {
-        None => ok(
+    match version_of(&["claude", "claude.cmd"]) {
+        None => report.ok(
             false,
             "could not run `claude --version`. Is Claude Code installed and on your PATH?".into(),
         ),
         // Not a problem with the setup: the hooks may work all the same.
-        Some((text, None)) => {
-            say!("note    could not read a version number from `claude --version`: {text}")
-        }
+        Some((text, None)) => report.note(format!(
+            "could not read a version number from `claude --version`: {text}"
+        )),
         Some((_, Some(version))) => {
             let (a, b, c) = MIN_CLAUDE_CODE;
-            ok(
+            report.ok(
                 version >= MIN_CLAUDE_CODE,
                 format!(
                     "Claude Code {}.{}.{} (replacing tool output needs {a}.{b}.{c} or newer)",
@@ -356,97 +699,11 @@ pub fn doctor(project: bool) {
         }
     }
 
-    // 3. The hook itself, on a made-up event, with throwaway session state.
-    let listing: String = (0..40)
-        .map(|i| format!("/home/user/project/src/components/widgets/file_{i}.tsx\n"))
-        .collect();
-    let event = serde_json::json!({
-        "session_id": "doctor", "hook_event_name": "PostToolUse", "tool_name": "Bash",
-        "tool_response": {"stdout": listing, "stderr": "", "interrupted": false, "isImage": false},
-    });
-    let scratch = std::env::temp_dir().join(format!("steno-doctor-{}", std::process::id()));
-    let started = std::time::Instant::now();
-    let (answer, _) = answer_event(&event, &scratch);
-    let took = started.elapsed();
-    let packed = answer
-        .as_ref()
-        .and_then(|a| a["hookSpecificOutput"]["updatedToolOutput"]["stdout"].as_str());
-    let restores = packed.is_some_and(|p| steno::pack::unpack(p).is_ok_and(|r| r == listing));
-    ok(
-        restores,
-        format!(
-            "a sample listing packs and restores exactly ({} ms)",
-            took.as_millis()
-        ),
-    );
-    let copied = serde_json::json!({
-        "session_id": "doctor", "hook_event_name": "PreToolUse", "tool_name": "Bash",
-        "tool_input": {"command": "cat §1/file_3.tsx"},
-    });
-    let (answer, _) = answer_event(&copied, &scratch);
-    let expanded = answer.is_some_and(|a| {
-        a["hookSpecificOutput"]["updatedInput"]["command"]
-            == "cat /home/user/project/src/components/widgets/file_3.tsx"
-    });
-    ok(
-        expanded,
-        "an alias copied into a command is written out in full".into(),
-    );
-    let spaced: String = (0..40)
-        .map(|i| format!("/home/user/My Project/src/components/widgets/file_{i}.tsx\n"))
-        .collect();
-    let mut event = event;
-    event["tool_response"]["stdout"] = Value::String(spaced);
-    answer_event(&event, &scratch);
-    let mut copied = copied;
-    copied["tool_input"]["command"] = Value::String("cat §2/file_3.tsx".into());
-    let (answer, _) = answer_event(&copied, &scratch);
-    let stopped = answer.is_some_and(|a| a["hookSpecificOutput"]["permissionDecision"] == "deny");
-    ok(
-        stopped,
-        "a command is stopped, not changed, when the alias in it has a space".into(),
-    );
-    let _ = std::fs::remove_dir_all(&scratch);
-
-    // 4. Where session state goes.
-    let sessions = state::sessions_dir();
-    let writable = std::fs::create_dir_all(&sessions).is_ok() && {
-        let probe = sessions.join(".doctor-probe");
-        let wrote = std::fs::write(&probe, "x").is_ok();
-        let _ = std::fs::remove_file(&probe);
-        wrote
-    };
-    ok(
-        writable,
-        format!("session files can be written to {}", sessions.display()),
-    );
-
-    if std::env::var_os(hook::OFF_VAR).is_some_and(|v| !v.is_empty()) {
-        ok(
-            false,
-            format!("{} is set, so the hooks do nothing", hook::OFF_VAR),
-        );
-    }
-
-    let totals = state::totals(&sessions);
-    say!();
-    say!(
-        "So far: {} session(s) with packed output, {} alias(es) handed out, {} written out again in tool inputs.",
-        totals["sessions"], totals["aliases"], totals["expansions"]
-    );
-    say!("This checks the setup. It does not prove that Claude Code applied a replacement in a real session;");
-    say!("for that, run a command with a long file listing in Claude Code and ask it to quote the first line it saw.");
-    if problems > 0 {
-        say!();
-        die(format!("{problems} problem(s) found"));
-    }
+    report.try_the_hook(false);
+    report.finish("Claude Code");
 }
 
-/// The text `claude --version` printed, and the version number in it.
-fn claude_code_version() -> Option<(String, Option<Version>)> {
-    version_of(&["claude", "claude.cmd"])
-}
-
+/// The text `<program> --version` printed, and the version number in it.
 /// Runs the first of `programs` that starts with `--version`. On Windows a
 /// program installed through npm is a `.cmd` file, which is not found under
 /// its bare name.
@@ -503,6 +760,18 @@ mod tests {
     }
 
     #[test]
+    fn answers_are_plain_ascii_and_still_the_same_json() {
+        let value = serde_json::json!({"a": "§1 = caf\u{e9} \u{1F600} \"q\" \\ \n", "§": [1, "x"]});
+        let text = ascii_json(&value);
+        assert!(text.is_ascii(), "{text}");
+        assert!(
+            text.contains("\\u00a71") && text.contains("\\ud83d\\ude00"),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), value);
+    }
+
+    #[test]
     fn an_event_without_a_session_gets_no_answer() {
         let listing: String = (0..40)
             .map(|i| format!("/home/user/project/src/components/widgets/file_{i}.tsx\n"))
@@ -523,6 +792,16 @@ mod tests {
                 "{id}"
             );
         }
+        // Copilot's name for it is used when Claude Code's holds no text.
+        let event = serde_json::json!({
+            "session_id": null, "sessionId": 12345, "toolName": "bash",
+            "toolResult": {"resultType": "success", "textResultForLlm": listing},
+        });
+        assert_eq!(answer_event(&event, &scratch), (None, Outcome::Unchanged));
+        assert_eq!(
+            session_of(&serde_json::json!({"session_id": null, "sessionId": "ok"})),
+            Some("ok")
+        );
         assert!(!scratch.exists() || std::fs::read_dir(&scratch).unwrap().next().is_none());
         let _ = std::fs::remove_dir_all(&scratch);
     }

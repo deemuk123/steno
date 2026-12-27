@@ -111,6 +111,7 @@ deemuk pack listing.txt > listing.packed   # or: some-command | deemuk pack
 deemuk unpack listing.packed               # prints the exact original
 deemuk pack --stats listing.txt >/dev/null # token counts and the aliases, on stderr
 deemuk init                                # let Claude Code pack long tool output itself
+deemuk init --copilot                      # the same for GitHub Copilot CLI
 ```
 
 | Option | Effect |
@@ -155,6 +156,31 @@ What to know before you turn it on:
 - **An alias the model writes into a file stays there.** If the model copies `§1` into the text of an edit or of a new file, steno cannot tell it from a `§1` of your own and leaves it. An edit that searches for such text fails, and the model sees that. A new file would hold the short form. In the reading test a small model left aliases in 32 of 174 answers, so watch for this with small models.
 - **If another hook of yours also rewrites tool input,** Claude Code uses one of the rewrites, not both.
 - **It has been tried by hand, and measured only on lookups.** In hand-run sessions on Claude Code 2.1.358 the model read a packed listing, opened the right file from it, and a command with an alias in it ran with the full path. A hook that stops a command was tried there with a test hook: the model received the reason word for word. The [reading test](bench/README.md#the-reading-test) covers looking things up in packed text. Whether models work as well from packed output across long tasks is not measured.
+
+### With GitHub Copilot CLI
+
+The same two hooks, for GitHub's command-line assistant:
+
+```bash
+deemuk init --copilot            # writes ~/.copilot/hooks/steno.json
+deemuk init --copilot --print    # shows that file without writing it
+deemuk init --copilot --project  # .github/hooks/steno.json at the top of this repository instead
+deemuk doctor --copilot          # checks the setup and runs the hook on a sample
+deemuk uninstall --copilot       # deletes the file again
+```
+
+Copilot CLI reads every hook file in its hooks folder, so steno keeps a file of its own there and never edits one of yours. If a `steno.json` is already there and it is not exactly what steno writes, because someone else wrote it or you changed it by hand, `init` stops and changes nothing, and `uninstall` leaves it where it is. `/env` inside a Copilot session lists the hooks it loaded.
+
+What is different from Claude Code:
+
+- **The output of the shell, of searches and of file listings is packed** (Copilot's `bash`, `powershell`, `grep` and `glob` tools). A file the model reads with `view` is never packed, for the same reason as above.
+- **Aliases are written out in the input of Copilot's own tools:** the command of `bash` and `powershell`, the path of `view`, `create` and `edit`, what `grep` and `glob` look for and where, and the prompt of `task`. The text `create` and `edit` put into a file, and the whole input of any other tool, stay as the model wrote them. A command is stopped under the same rule as above; Copilot hands the reason to the model.
+- **Copilot refuses a tool call when a hook that runs before it fails.** steno's hook line is written so that it cannot fail: if the program was moved or deleted the line does nothing, and whatever the program does, the line ends well. Run `deemuk init --copilot` again after you move or reinstall `deemuk`.
+- **A project's hook file goes to the top of the repository,** wherever in it you run `init --copilot --project`, because that is the only place Copilot reads it from. Outside a repository it goes into the folder you are in. Copilot runs a project's hooks once you trust the folder.
+- **A project's hook file names `deemuk` by its full path on your machine.** Commit it only if everyone who uses the repository has `deemuk` in the same place.
+- **It has been tried with a stand-in for the model, not with a real one, and only on Linux.** Copilot CLI 1.0.129 was run offline against a scripted model: the stand-in received the packed listing, copied a line with two aliases into a `cat` command, and the command ran with the full path. A refusal from a hook reached the stand-in with its reason. How well the models behind Copilot work from packed output has not been tried. On Windows the PowerShell line is run by the automatic tests through `powershell` and `pwsh`, not through Copilot itself.
+
+Sessions of both assistants keep their aliases in the same folder, so `uninstall` leaves that folder alone while it can still see steno's hooks for either assistant, in your user configuration or in the folder you run it in.
 
 ### As a library
 
@@ -234,7 +260,7 @@ A pack is a TOML file with a `[meta]` block and an `[entries]` table of `"phrase
 ## What comes next
 
 1. **A wider reading test.** More models, and tasks of several steps instead of single lookups.
-2. **Hooks for other coding assistants,** and file lists and other tool results that are not plain text.
+2. **Hooks for more coding assistants,** and tool results that are not plain text, such as Claude Code's file lists.
 3. **A larger public set of real tool outputs,** so that other tools can be measured on the same texts.
 
 ## Contributing

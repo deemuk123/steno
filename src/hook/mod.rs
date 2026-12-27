@@ -1,13 +1,19 @@
 //! The hook a coding assistant calls around its tool calls.
 //!
-//! Two events are handled, both in the JSON shape Claude Code sends on stdin:
+//! Two events are handled:
 //!
-//! * **After a tool ran** (`PostToolUse`): if the tool's text output packs to
-//!   fewer tokens, answer with the packed form so the model reads that
-//!   instead. Otherwise answer nothing, and the output stays as it is.
-//! * **Before a tool runs** (`PreToolUse`): if the model wrote one of this
-//!   session's aliases into the tool's input (it copied `§3/main.rs` out of a
-//!   packed listing into a command), put the full text back.
+//! * **After a tool ran:** if the tool's text output packs to fewer tokens,
+//!   answer with the packed form so the model reads that instead. Otherwise
+//!   answer nothing, and the output stays as it is.
+//! * **Before a tool runs:** if the model wrote one of this session's aliases
+//!   into the tool's input (it copied `§3/main.rs` out of a packed listing
+//!   into a command), put the full text back.
+//!
+//! Two assistants are understood, each in the JSON it sends on stdin and
+//! expects on stdout. Claude Code names its events (`PostToolUse`,
+//! `PreToolUse`) in the event itself. GitHub Copilot CLI does not: its events
+//! are told apart by their fields, `toolName` with a `toolResult` after a
+//! tool ran and without one before.
 //!
 //! The rule for every failure is the same: answer nothing. A missing field,
 //! unreadable state or an unknown tool leaves the tool call exactly as it
@@ -89,6 +95,51 @@ const QUOTED_IN_REFUSAL: usize = 300;
 /// Most aliases a refusal lists.
 const LISTED_IN_REFUSAL: usize = 5;
 
+/// GitHub Copilot CLI's tools whose output is packed. All of them give their
+/// result as one text. `view`, which reads a file, is left out for the same
+/// reason as above.
+const COPILOT_PACKED: &[&str] = &[
+    "bash",
+    "read_bash",
+    "powershell",
+    "read_powershell",
+    "grep",
+    "rg",
+    "glob",
+];
+
+/// GitHub Copilot CLI's tools whose input is looked at, each with its
+/// fields, under the same rule as [`EXPANDED_INPUTS`]. The names and fields
+/// are those Copilot CLI 1.0.129 gives the model on Linux; `powershell` is
+/// what it calls its shell on Windows and was not seen there.
+const COPILOT_EXPANDED_INPUTS: &[(&str, Fields)] = &[
+    ("bash", &[("command", Field::Shell)]),
+    ("powershell", &[("command", Field::PowerShell)]),
+    ("view", &[("path", Field::Plain)]),
+    ("create", &[("path", Field::Plain)]),
+    ("edit", &[("path", Field::Plain)]),
+    (
+        "grep",
+        &[
+            ("pattern", Field::Plain),
+            ("paths", Field::Plain),
+            ("glob", Field::Plain),
+        ],
+    ),
+    (
+        "glob",
+        &[("pattern", Field::Plain), ("paths", Field::Plain)],
+    ),
+    ("task", &[("prompt", Field::Plain)]),
+];
+
+/// The names of the tools in [`COPILOT_EXPANDED_INPUTS`], which the
+/// installer's matcher must list.
+#[cfg(test)]
+pub(crate) fn copilot_expanded_tools() -> impl Iterator<Item = &'static str> {
+    COPILOT_EXPANDED_INPUTS.iter().map(|(tool, _)| *tool)
+}
+
 /// Tool output longer than this is left alone, so the hook never holds a
 /// tool call up for long. Assistants cut tool output far below this anyway.
 const MAX_OUTPUT_BYTES: usize = 256 << 10;
@@ -117,7 +168,12 @@ pub fn handle(event: &Value, state: Option<&mut SessionState>) -> (Option<Value>
     let handled = match name {
         Some("PostToolUse") => after_tool(event, state),
         Some("PreToolUse") => before_tool(event, state),
-        _ => None,
+        Some(_) => None,
+        // An event without a name of its own is Copilot CLI's. A failed tool
+        // call has an `error` and nothing to pack or to run.
+        None if event.get("toolName").is_none() || event.get("error").is_some() => None,
+        None if event.get("toolResult").is_some() => copilot_after_tool(event, state),
+        None => copilot_before_tool(event, state),
     };
     match handled {
         Some((answer, outcome)) => (Some(answer), outcome),
@@ -133,7 +189,28 @@ fn after_tool(event: &Value, state: Option<&mut SessionState>) -> Option<(Value,
         return None;
     }
     let text = response.get(field)?.as_str()?;
+    let (packed, aliases) = pack_output(text, state)?;
 
+    let mut replaced: Map<String, Value> = response.clone();
+    replaced.insert(field.to_string(), Value::String(packed));
+    let answer = json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "updatedToolOutput": Value::Object(replaced),
+        }
+    });
+    Some((
+        answer,
+        Outcome::Packed {
+            tool: tool.to_string(),
+            aliases,
+        },
+    ))
+}
+
+/// Packs one tool output and remembers its aliases for the session. `None`
+/// if packing does not pay.
+fn pack_output(text: &str, state: Option<&mut SessionState>) -> Option<(String, usize)> {
     let options = PackOptions {
         first_alias: state.as_ref().map_or(1, |s| s.next_alias()),
         max_input_bytes: MAX_OUTPUT_BYTES,
@@ -151,16 +228,24 @@ fn after_tool(event: &Value, state: Option<&mut SessionState>) -> Option<(Value,
     if let Some(state) = state {
         state.remember(marker, &packed.aliases);
     }
+    Some((packed.text, packed.aliases.len()))
+}
 
-    let mut replaced: Map<String, Value> = response.clone();
-    let aliases = packed.aliases.len();
-    replaced.insert(field.to_string(), Value::String(packed.text));
-    let answer = json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PostToolUse",
-            "updatedToolOutput": Value::Object(replaced),
-        }
-    });
+fn copilot_after_tool(event: &Value, state: Option<&mut SessionState>) -> Option<(Value, Outcome)> {
+    let tool = event.get("toolName")?.as_str()?;
+    if !COPILOT_PACKED.contains(&tool) {
+        return None;
+    }
+    let result = event.get("toolResult")?.as_object()?;
+    if result.get("resultType")?.as_str()? != "success" {
+        return None;
+    }
+    let text = result.get("textResultForLlm")?.as_str()?;
+    let (packed, aliases) = pack_output(text, state)?;
+
+    let mut replaced: Map<String, Value> = result.clone();
+    replaced.insert("textResultForLlm".to_string(), Value::String(packed));
+    let answer = json!({ "modifiedResult": Value::Object(replaced) });
     Some((
         answer,
         Outcome::Packed {
@@ -168,6 +253,57 @@ fn after_tool(event: &Value, state: Option<&mut SessionState>) -> Option<(Value,
             aliases,
         },
     ))
+}
+
+fn copilot_before_tool(
+    event: &Value,
+    state: Option<&mut SessionState>,
+) -> Option<(Value, Outcome)> {
+    let state = state?;
+    if state.is_empty() {
+        return None;
+    }
+    let tool = event.get("toolName")?.as_str()?;
+    let fields = fields_of(COPILOT_EXPANDED_INPUTS, tool)?;
+    // The arguments come as an object. Should they ever come as the JSON
+    // text the model wrote, read that.
+    let parsed;
+    let args = match event.get("toolArgs")? {
+        Value::String(text) => {
+            parsed = serde_json::from_str::<Value>(text).ok()?;
+            &parsed
+        }
+        other => other,
+    };
+    match expand_input(args.as_object()?, fields, state) {
+        Expanded::Nothing => None,
+        Expanded::Refused { reason, aliases } => {
+            let answer = json!({
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            });
+            Some((
+                answer,
+                Outcome::Refused {
+                    tool: tool.to_string(),
+                    aliases,
+                },
+            ))
+        }
+        Expanded::Changed { input, count } => {
+            state.count_expansions(count);
+            // No permission decision here either: Copilot asks about the
+            // changed call as it would about any other.
+            let answer = json!({ "modifiedArgs": Value::Object(input) });
+            Some((
+                answer,
+                Outcome::Expanded {
+                    tool: tool.to_string(),
+                    count,
+                },
+            ))
+        }
+    }
 }
 
 fn before_tool(event: &Value, state: Option<&mut SessionState>) -> Option<(Value, Outcome)> {
@@ -606,6 +742,217 @@ mod tests {
         );
         // Only the command is looked at. The note next to it is not.
         assert_eq!(output["updatedInput"]["description"], "look at §2");
+    }
+
+    fn copilot_after(tool: &str, text: &str) -> Value {
+        json!({
+            "sessionId": "abc", "timestamp": 1798342472541u64, "cwd": "/home/user/project",
+            "toolCallId": "call_1", "toolName": tool,
+            "toolArgs": {"command": "find . -type f", "description": "List files"},
+            "toolResult": {"resultType": "success", "textResultForLlm": text},
+        })
+    }
+
+    #[test]
+    fn copilot_output_is_packed_in_its_own_shape() {
+        // Copilot ends shell output with a line about the shell.
+        let shown = format!("{}<shellId: 1 completed with exit code 0>", listing());
+        for tool in ["bash", "read_bash", "powershell", "grep", "glob"] {
+            let (answer, outcome) = handle(&copilot_after(tool, &shown), None);
+            assert_eq!(
+                outcome,
+                Outcome::Packed {
+                    tool: tool.into(),
+                    aliases: 1
+                }
+            );
+            let answer = answer.unwrap();
+            assert_eq!(
+                answer.as_object().unwrap().keys().collect::<Vec<_>>(),
+                ["modifiedResult"]
+            );
+            let result = &answer["modifiedResult"];
+            assert_eq!(result["resultType"], "success");
+            let packed = result["textResultForLlm"].as_str().unwrap();
+            assert!(packed.ends_with("\n<shellId: 1 completed with exit code 0>"));
+            assert_eq!(unpack(packed).unwrap(), shown);
+        }
+    }
+
+    #[test]
+    fn copilot_events_that_are_not_for_packing_get_no_answer() {
+        let mut failed = copilot_after("bash", &listing());
+        failed["toolResult"]["resultType"] = json!("failure");
+        let mut denied = copilot_after("bash", &listing());
+        denied["toolResult"] = json!({"resultType": "success"});
+        let quiet = [
+            copilot_after("view", &listing()),
+            copilot_after("task", &listing()),
+            copilot_after("bash", "short\n<shellId: 1 completed with exit code 0>"),
+            failed,
+            denied,
+            // postToolUseFailure, sessionStart and sessionEnd, as Copilot sends them.
+            json!({"sessionId": "abc", "toolName": "bash", "toolArgs": {"command": "cat §1/x"}, "error": listing()}),
+            json!({"sessionId": "abc", "source": "new", "initialPrompt": listing()}),
+            json!({"sessionId": "abc", "reason": "complete"}),
+        ];
+        let mut state = SessionState::default();
+        handle(&bash_event(&listing()), Some(&mut state));
+        for event in quiet {
+            assert_eq!(
+                handle(&event, Some(&mut state)),
+                (None, Outcome::Unchanged),
+                "{event}"
+            );
+        }
+    }
+
+    #[test]
+    fn copilot_input_gets_its_aliases_written_out() {
+        let mut state = SessionState::default();
+        let (packed, _) = handle(&copilot_after("bash", &listing()), Some(&mut state));
+        assert!(packed.unwrap()["modifiedResult"]["textResultForLlm"]
+            .as_str()
+            .unwrap()
+            .contains("\n§1=/home/user/project/src/components/widgets\n"));
+        let dir = "/home/user/project/src/components/widgets";
+        let before = |tool: &str, args: Value| json!({"sessionId": "abc", "timestamp": 1, "cwd": "/", "toolCallId": "call_2", "toolName": tool, "toolArgs": args});
+
+        let (answer, outcome) = handle(
+            &before(
+                "bash",
+                json!({"command": "cat §1/file_3.tsx", "description": "look", "initial_wait": 30}),
+            ),
+            Some(&mut state),
+        );
+        assert_eq!(
+            outcome,
+            Outcome::Expanded {
+                tool: "bash".into(),
+                count: 1
+            }
+        );
+        assert_eq!(
+            answer.unwrap(),
+            json!({"modifiedArgs": {"command": format!("cat {dir}/file_3.tsx"), "description": "look", "initial_wait": 30}})
+        );
+
+        // Arguments given as the JSON text the model wrote are read too.
+        let (answer, _) = handle(
+            &before("view", json!("{\"path\": \"§1/file_4.tsx\"}")),
+            Some(&mut state),
+        );
+        assert_eq!(
+            answer.unwrap(),
+            json!({"modifiedArgs": {"path": format!("{dir}/file_4.tsx")}})
+        );
+
+        // Text that goes into a file stays as the model wrote it.
+        let (answer, _) = handle(
+            &before(
+                "edit",
+                json!({"path": "§1/file_5.tsx", "old_str": "§1", "new_str": "see §1"}),
+            ),
+            Some(&mut state),
+        );
+        assert_eq!(
+            answer.unwrap(),
+            json!({"modifiedArgs": {"path": format!("{dir}/file_5.tsx"), "old_str": "§1", "new_str": "see §1"}})
+        );
+        for (tool, args) in [
+            (
+                "create",
+                json!({"path": "/tmp/terms.md", "file_text": "As set out in §1 above."}),
+            ),
+            ("apply_patch", json!({"patch": "+see §1"})),
+            // Tools steno does not know, whatever they do with their text.
+            (
+                "filesystem-write_file",
+                json!({"path": "§1/terms.md", "content": "As set out in §1 above."}),
+            ),
+            (
+                "write_bash",
+                json!({"shellId": "1", "input": "iAs set out in §1 above."}),
+            ),
+            ("sql", json!({"query": "select '§1'"})),
+            ("bash", json!({"command": "ls -la", "description": "§1"})),
+            ("bash", json!("not json §1")),
+            ("bash", json!(["§1"])),
+        ] {
+            assert_eq!(
+                handle(&before(tool, args), Some(&mut state)),
+                (None, Outcome::Unchanged),
+                "{tool}"
+            );
+        }
+
+        // A search takes one place to look in or several.
+        let (answer, _) = handle(
+            &before(
+                "grep",
+                json!({"pattern": "widget", "paths": ["§1/file_6.tsx", "src", 7], "output_mode": "§1"}),
+            ),
+            Some(&mut state),
+        );
+        assert_eq!(
+            answer.unwrap(),
+            json!({"modifiedArgs": {"pattern": "widget", "paths": [format!("{dir}/file_6.tsx"), "src", 7], "output_mode": "§1"}})
+        );
+        let (answer, _) = handle(
+            &before("glob", json!({"pattern": "*.tsx", "paths": "§1"})),
+            Some(&mut state),
+        );
+        assert_eq!(
+            answer.unwrap(),
+            json!({"modifiedArgs": {"pattern": "*.tsx", "paths": dir}})
+        );
+        // Without a session there is nothing to write out.
+        assert_eq!(
+            handle(&before("bash", json!({"command": "cat §1/x"})), None),
+            (None, Outcome::Unchanged)
+        );
+    }
+
+    #[test]
+    fn copilot_commands_are_stopped_in_copilots_shape() {
+        let mut state = SessionState::default();
+        let spaced: String = (0..40)
+            .map(|i| format!("/Users/me/Library/Application Support/My App/cache/entry_{i}.bin\n"))
+            .collect();
+        assert!(handle(&copilot_after("bash", &spaced), Some(&mut state))
+            .0
+            .is_some());
+        let before = |tool: &str, args: Value| json!({"sessionId": "abc", "timestamp": 1, "cwd": "/", "toolCallId": "call_2", "toolName": tool, "toolArgs": args});
+
+        let (answer, outcome) = handle(
+            &before("bash", json!({"command": "rm -rf §1/entry_3.bin"})),
+            Some(&mut state),
+        );
+        assert_eq!(
+            outcome,
+            Outcome::Refused {
+                tool: "bash".into(),
+                aliases: 1
+            }
+        );
+        let answer = answer.unwrap();
+        assert_eq!(answer["permissionDecision"], "deny");
+        assert!(answer.get("modifiedArgs").is_none());
+        let reason = answer["permissionDecisionReason"].as_str().unwrap();
+        assert!(
+            reason.contains("/Users/me/Library/Application Support/My App/cache"),
+            "{reason}"
+        );
+
+        // Reading the same file needs no shell.
+        let (answer, _) = handle(
+            &before("view", json!({"path": "§1/entry_3.bin"})),
+            Some(&mut state),
+        );
+        assert_eq!(
+            answer.unwrap(),
+            json!({"modifiedArgs": {"path": "/Users/me/Library/Application Support/My App/cache/entry_3.bin"}})
+        );
     }
 
     #[test]

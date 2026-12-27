@@ -10,6 +10,7 @@
 - `pack` does a fixed amount of work for an input, so its output does not depend on the machine, and `unpack` restores at most 64 MiB (`unpack_with_limit` for another limit).
 - `unpack --strict` fails on text without a steno header.
 - **`init`, `doctor`, `uninstall` and `hook`: use steno from Claude Code.** `init` adds two hooks to Claude Code's settings. After a shell command or a search, the output is packed if that saves tokens; before a tool runs, an alias the model copied into a command, a path, a search or a subagent's prompt is written out in full. A command in which that cannot be done safely (the alias stands for text with a space or a shell character) is stopped, and the model is told why. `doctor` checks the setup, `uninstall` removes it, and `STENO_OFF=1` switches it off.
+- `deemuk init --copilot`, `doctor --copilot` and `uninstall --copilot`: the same two hooks for GitHub Copilot CLI, kept in a hook file of steno's own (`~/.copilot/hooks/steno.json`, or `.github/hooks/steno.json` at the top of the repository with `--project`). `deemuk hook` answers Copilot's events in Copilot's shape.
 - Library: `steno::hook`, the logic behind the hook, for other programs that sit between a model and its tools.
 - Library: `steno::pack::{pack, pack_with, unpack, unpack_with_limit, PackOptions, TokenCounter}`. The built-in tokenizer is the cargo feature `o200k`, on by default.
 - `bench/corpus/tool-output`: thirteen real tool outputs. `bench/tokens.py` now measures `pack` on them: 39,385 to 35,089 tokens (-10.9%), with six files unchanged.
