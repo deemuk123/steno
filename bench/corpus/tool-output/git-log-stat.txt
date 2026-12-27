@@ -1,0 +1,108 @@
+commit 3c612ff
+    Close gaps found in review
+
+
+ .gitattributes                    |    3 +
+ .github/workflows/ci.yml          |   11 +-
+ .github/workflows/release.yml     |    4 +-
+ .gitignore                        |    1 -
+ CHANGELOG.md                      |   13 +-
+ CONTRIBUTING.md                   |    2 +-
+ Cargo.lock                        | 1286 +++++++++++++++++++++++++++++++++++++
+ README.md                         |   16 +-
+ bench/tokens.py                   |   57 +-
+ docs/contributing-dictionaries.md |   15 +-
+ src/codec/builder.rs              |    2 +-
+ src/codec/codec.rs                |   36 +-
+ src/config.rs                     |   10 +-
+ src/dictionary/loader.rs          |   10 +-
+ src/main.rs                       |  182 ++++--
+ src/mcp/server.rs                 |   19 +-
+ 16 files changed, 1563 insertions(+), 104 deletions(-)
+commit 304b7d1
+    Remove unmeasured claims and stale launch material
+
+
+ .github/ISSUE_TEMPLATE/bug_report.md               |    4 +-
+ .github/workflows/ci.yml                           |   21 +-
+ CHANGELOG.md                                       |   14 +-
+ CONTRIBUTING.md                                    |   14 +-
+ Cargo.toml                                         |    8 +-
+ README.md                                          |  402 +----
+ docs/contributing-dictionaries.md                  |   36 +-
+ docs/launch-posts.md                               |  159 --
+ docs/plans/2026-04-12-phase1-core-crate.md         | 1042 ------------
+ docs/plans/2026-04-12-phase2-cli.md                |  710 --------
+ docs/plans/2026-04-12-phase3-mcp.md                |   60 -
+ docs/plans/2026-04-12-steno-design.md              |  196 ---
+ docs/plans/2026-04-12-steno-phase1.md              | 1696 --------------------
+ .../2026-05-12-steno-improvements-brainstorm.md    |  169 --
+ docs/plans/2026-05-12-steno-phase5-design.md       |  104 --
+ docs/project-state.md                              |   79 -
+ docs/token-savings-report.html                     |  370 -----
+ src/lib.rs                                         |    4 +-
+ 18 files changed, 156 insertions(+), 4932 deletions(-)
+commit 2a89302
+    Add a token benchmark with a fixed set of texts
+
+
+ bench/README.md                 |  25 +++++++++
+ bench/corpus/abstract.txt       |   3 ++
+ bench/corpus/ai_prose.txt       |  11 ++++
+ bench/corpus/chat.txt           |  36 +++++++++++++
+ bench/corpus/clinical.txt       |   5 ++
+ bench/corpus/code.py            | 112 ++++++++++++++++++++++++++++++++++++++++
+ bench/corpus/meeting_notes.txt  |  33 ++++++++++++
+ bench/corpus/readme.md          |  74 ++++++++++++++++++++++++++
+ bench/corpus/stacktrace.txt     |  40 ++++++++++++++
+ bench/corpus/tech_explainer.txt |   7 +++
+ bench/tokens.py                 | 102 ++++++++++++++++++++++++++++++++++++
+ tests/exact_restore.rs          |  11 ++--
+ 12 files changed, 455 insertions(+), 4 deletions(-)
+commit 1c200c9
+    Fix crash on header-only input, report growth honestly, use the real command name
+
+
+ src/codec/codec.rs  |  46 +++++++++++++++++----
+ src/codec/header.rs |  15 +++++--
+ src/codec/mod.rs    |   2 +
+ src/gain.rs         |  21 +++++++---
+ src/main.rs         | 112 ++++++++++++++++++++++++++++++++++++----------------
+ src/mcp/server.rs   |  88 ++++++++++++++++++++++++-----------------
+ 6 files changed, 199 insertions(+), 85 deletions(-)
+commit 149b017
+    Apply rustfmt
+
+
+ src/codec/builder.rs     |  2 +-
+ src/codec/codec.rs       |  9 ++++++---
+ src/codec/header.rs      |  7 +++++--
+ src/codec/mod.rs         |  2 +-
+ src/config.rs            |  5 ++++-
+ src/dictionary/core.rs   | 12 ++++++++----
+ src/dictionary/loader.rs | 18 +++++++++++-------
+ src/dictionary/mod.rs    |  4 ++--
+ src/gain.rs              |  3 ++-
+ src/layers/abbreviate.rs |  2 +-
+ src/layers/substitute.rs | 15 +++++++++++----
+ src/learn.rs             | 19 ++++++++++++-------
+ src/lib.rs               |  2 +-
+ src/main.rs              | 43 +++++++++++++++++++++++++++++++++----------
+ src/mcp/server.rs        | 31 ++++++++++++++-----------------
+ tests/exact_restore.rs   | 44 +++++++++++++++++++++++++++++++++++++-------
+ 16 files changed, 149 insertions(+), 69 deletions(-)
+commit d5c49ae
+    Make decompression return the exact original text
+
+
+ CHANGELOG.md             |  14 +++
+ Cargo.toml               |   2 +-
+ README.md                |  44 +++++----
+ src/codec/codec.rs       |  60 +++++--------
+ src/codec/header.rs      |   8 +-
+ src/dictionary/loader.rs |   7 +-
+ src/layers/strip.rs      |   2 +-
+ src/layers/substitute.rs | 226 +++++++++++++++++++++++++++++++++--------------
+ src/mcp/server.rs        |  12 ++-
+ tests/exact_restore.rs   | 144 ++++++++++++++++++++++++++++++
+ 10 files changed, 380 insertions(+), 139 deletions(-)

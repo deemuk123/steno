@@ -1,0 +1,134 @@
+     Running unittests src/lib.rs (target/release/build/deemuk/a794d782317d51ef/out/steno-a794d782317d51ef)
+
+running 74 tests
+test codec::codec::tests::test_already_compressed_returns_error ... ok
+test codec::codec::tests::test_compress_produces_shorter_output ... ok
+test codec::codec::tests::test_empty_text_roundtrip_with_and_without_trailing_newline ... ok
+test codec::builder::tests::test_build_codec_works ... ok
+test codec::codec::tests::test_full_roundtrip ... ok
+test codec::codec::tests::test_plain_text_roundtrip ... ok
+test codec::codec::tests::test_ratio_is_negative_when_output_grows ... ok
+test codec::codec::tests::test_text_without_header_is_not_compressed ... ok
+test codec::header::tests::test_already_compressed_detection ... ok
+test codec::codec::tests::test_saved_text_shows_growth_and_skips_the_percentage_for_empty_input ... ok
+test codec::codec::tests::test_ratio_is_positive_for_verbose_text ... ok
+test codec::header::tests::test_no_header_returns_none ... ok
+test codec::header::tests::test_header_round_trip ... ok
+test config::tests::test_config_dir_is_absolute ... ok
+test config::tests::test_personal_dict_is_toml ... ok
+test config::tests::test_dicts_dir_is_under_config ... ok
+test codec::header::tests::test_header_with_nothing_after_it ... ok
+test codec::header::tests::test_dict_hash_is_deterministic ... ok
+test dictionary::core::tests::test_core_has_expected_entries ... ok
+test dictionary::core::tests::test_core_loads ... ok
+test dictionary::core::tests::test_core_roundtrips ... ok
+test dictionary::loader::tests::test_load_from_nonexistent_dir ... ok
+test dictionary::loader::tests::test_load_from_dir_skips_invalid ... ok
+test dictionary::loader::tests::test_load_from_empty_dir ... ok
+test dictionary::types::tests::test_compress_lookup ... ok
+test dictionary::types::tests::test_decompress_lookup ... ok
+test dictionary::loader::tests::test_load_from_dir_with_valid_pack ... ok
+test gain::tests::test_default_zeros ... ok
+test dictionary::types::tests::test_roundtrip_lookup ... ok
+test gain::tests::test_missing_file_returns_default ... ok
+test gain::tests::test_growth_is_reported_as_negative ... ok
+test layers::abbreviate::tests::test_abbreviates_domain_term ... ok
+test layers::abbreviate::tests::test_empty_domain_passthrough ... ok
+test layers::abbreviate::tests::test_roundtrip ... ok
+test layers::strip::tests::test_collapses_blank_lines ... ok
+test layers::strip::tests::test_empty_string ... ok
+test layers::strip::tests::test_preserves_markdown_headers ... ok
+test layers::strip::tests::test_preserves_single_blank_line ... ok
+test layers::strip::tests::test_removes_leading_trailing_blanks ... ok
+test layers::strip::tests::test_strips_trailing_whitespace ... ok
+test layers::substitute::tests::test_empty_dict_passthrough ... ok
+test layers::substitute::tests::test_substitutes_known_phrase ... ok
+test layers::substitute::tests::test_no_change_on_unknown ... ok
+test gain::tests::test_record_and_reload ... ok
+test learn::tests::test_learn_accumulates_across_calls ... ok
+test learn::tests::test_learn_counts_bigrams ... ok
+test learn::tests::test_learn_counts_trigrams ... ok
+test learn::tests::test_learn_skips_short_phrases ... ok
+test learn::tests::test_suggest_code_collision_chain ... ok
+test learn::tests::test_suggest_code_collision_once ... ok
+test learn::tests::test_suggest_code_initials ... ok
+test learn::tests::test_suggest_code_no_collision ... ok
+test learn::tests::test_suggest_output_shows_rename ... ok
+test learn::tests::test_suggestions_excludes_existing_dict ... ok
+test learn::tests::test_suggestions_sorted_by_count ... ok
+test mcp::server::tests::test_server_reports_its_own_name_and_version ... ok
+test pack::format::tests::checksum_catches_a_changed_body ... ok
+test pack::format::tests::expands_aliases_and_drops_terminators ... ok
+test pack::format::tests::plain_text_passes_through ... ok
+test pack::format::tests::raw_header_returns_the_body_as_it_is ... ok
+test pack::format::tests::rejects_broken_input ... ok
+test pack::format::tests::render_writes_terminators_only_where_needed ... ok
+test pack::mine::tests::a_version_on_its_own_is_never_a_candidate ... ok
+test pack::mine::tests::candidates_are_shaped_into_whole_units ... ok
+test pack::mine::tests::does_not_cross_lines ... ok
+test pack::mine::tests::finds_a_shared_path_prefix_without_its_trailing_slash ... ok
+test pack::mine::tests::finds_repeated_whole_lines_longer_than_the_phrase_limit ... ok
+test pack::mine::tests::handles_text_without_repeats_or_content ... ok
+test pack::mine::tests::leaves_hashes_and_digit_strings_alone ... ok
+test pack::mine::tests::keeps_a_shorter_prefix_when_it_repeats_more_often ... ok
+test pack::mine::tests::same_input_gives_the_same_candidates_in_the_same_order ... ok
+test pack::tests::an_alias_never_swallows_part_of_a_word ... ok
+test layers::substitute::tests::test_roundtrip ... ok
+test pack::tests::look_alike_flags_near_twins_only ... ok
+
+test result: ok. 74 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/main.rs (target/release/build/deemuk/2e0f2a380d73e092/out/deemuk-2e0f2a380d73e092)
+
+running 2 tests
+test tests::pack_names_work_with_or_without_the_extension ... ok
+test tests::pack_names_stay_inside_the_packs_folder ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/exact_restore.rs (target/release/build/deemuk/03ce598348f35407/out/exact_restore-03ce598348f35407)
+
+running 8 tests
+test keeps_capital_letters ... ok
+test old_format_is_refused_with_a_clear_error ... ok
+test does_not_expand_codes_inside_words ... ok
+test keeps_whitespace ... ok
+test survives_awkward_custom_dictionaries ... ok
+test keeps_text_that_already_looks_like_codes_or_marks ... ok
+test restores_this_repository ... ok
+test restores_random_text ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.12s
+
+     Running tests/pack.rs (target/release/build/deemuk/ff5a1aec0d324368/out/pack-ff5a1aec0d324368)
+
+running 19 tests
+test another_tokenizer_can_decide ... ok
+test a_few_repeats_that_cannot_pay_for_the_header_are_left_alone ... ok
+test a_semicolon_after_an_alias_survives ... ok
+test an_alias_is_a_whole_unit_everywhere_it_is_used ... ok
+test gives_up_when_every_marker_is_taken ... ok
+test leaves_text_alone_when_packing_would_not_pay ... ok
+test hashes_versions_and_ids_stay_in_the_body ... ok
+test near_twins_do_not_both_get_an_alias ... ok
+test packs_a_path_listing_and_restores_it ... ok
+test picks_a_marker_the_text_does_not_use ... ok
+test text_that_begins_with_a_steno_header_is_wrapped_not_confused ... ok
+test the_body_has_one_line_per_input_line ... ok
+test respects_size_limits_and_alias_cap ... ok
+test the_checksum_detects_a_changed_body ... ok
+test works_with_text_outside_ascii ... ok
+test the_note_can_be_left_out ... ok
+test works_without_a_trailing_newline_and_with_windows_line_endings ... ok
+test every_benchmark_text_restores_exactly_and_is_never_larger ... ok
+test generated_texts_always_restore_exactly_and_are_never_larger ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.05s
+
+   Doc-tests steno
+
+running 1 test
+test src/pack/mod.rs - pack (line 5) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
