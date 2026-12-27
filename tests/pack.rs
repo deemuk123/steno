@@ -317,6 +317,24 @@ fn the_checksum_detects_a_changed_body() {
 }
 
 #[test]
+fn numbering_can_continue_from_an_earlier_text() {
+    let input = path_listing(50);
+    let packed = check(
+        &input,
+        &PackOptions {
+            first_alias: 41,
+            ..options()
+        },
+    );
+    assert!(packed.changed);
+    assert_eq!(packed.aliases[0].number, 41);
+    assert!(packed
+        .text
+        .contains("\n§41=/home/user/project/src/components/widgets\n"));
+    assert!(packed.text.contains("\n§41/file_0.tsx\n"));
+}
+
+#[test]
 fn the_note_can_be_left_out() {
     let input = path_listing(50);
     let packed = check(

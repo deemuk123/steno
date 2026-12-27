@@ -261,8 +261,11 @@ fn main() {
             let packed = steno::pack::pack(&input, &options);
             if stats {
                 eprintln!("{}", pack_summary(&input, &packed));
-                for (i, alias) in packed.aliases.iter().enumerate() {
-                    eprintln!("  {:>2}  used {:>4}x  {}", i + 1, alias.uses, alias.value);
+                for alias in &packed.aliases {
+                    eprintln!(
+                        "  {:>2}  used {:>4}x  {}",
+                        alias.number, alias.uses, alias.value
+                    );
                 }
             }
             write_out(&packed.text).unwrap_or_else(|e| stop_on_write_error(e));

@@ -145,7 +145,7 @@ assert_eq!(unpack(&packed.text).unwrap(), listing);
 ```
 
 - Line 1 is the header: format version 3, the marker character, an optional checksum, then a note the decoder ignores.
-- The legend follows, one alias per line, numbered from 1. A value never contains a line break.
+- The legend follows, one alias per line, with numbers that increase from line to line, normally from 1. A value never contains a line break.
 - One empty line ends the legend. The rest is the body, with one line per line of the original.
 - The marker is chosen for each input: a character that occurs nowhere in the original, so the body needs no escaping.
 - If the original continues with a digit or a `;` right after an alias, the encoder writes a `;` after the number and the decoder drops it.
