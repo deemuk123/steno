@@ -22,9 +22,13 @@ impl Sandbox {
         self.root.join("assistant").join("settings.json")
     }
 
+    fn copilot_file(&self) -> PathBuf {
+        self.root.join("copilot").join("hooks").join("steno.json")
+    }
+
     /// The command with the sandbox's folders in place of the real ones. It
-    /// runs inside the sandbox too, so that a `.claude` folder of the
-    /// checkout it was built from is never looked at.
+    /// runs inside the sandbox too, so that a `.claude` or `.github` folder
+    /// of the checkout it was built from is never looked at.
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_deemuk"));
         command
@@ -32,6 +36,7 @@ impl Sandbox {
             .current_dir(&self.root)
             .env("STENO_CONFIG_DIR", self.root.join("steno"))
             .env("CLAUDE_CONFIG_DIR", self.root.join("assistant"))
+            .env("COPILOT_HOME", self.root.join("copilot"))
             .env_remove("STENO_OFF")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -53,6 +58,8 @@ impl Sandbox {
         assert!(out.status.success(), "the hook never fails a tool call");
         assert!(out.stderr.is_empty(), "the hook is quiet");
         let text = String::from_utf8(out.stdout).unwrap();
+        // Nothing a console or a shell on the way could garble.
+        assert!(text.is_ascii(), "{text}");
         (!text.trim().is_empty())
             .then(|| serde_json::from_str(&text).expect("the hook prints JSON"))
     }
@@ -763,4 +770,540 @@ fn doctor_ends_well_on_a_good_setup_whatever_the_version_line_looks_like() {
             "{text}"
         );
     }
+}
+
+fn copilot_after(session: &str, tool: &str, text: &str) -> Value {
+    json!({
+        "sessionId": session,
+        "timestamp": 1798342472541u64,
+        "cwd": "/home/user/project",
+        "toolCallId": "call_1",
+        "toolName": tool,
+        "toolArgs": {"command": "find . -type f", "description": "List files"},
+        "toolResult": {"resultType": "success", "textResultForLlm": text}
+    })
+}
+
+fn copilot_before(session: &str, tool: &str, args: Value) -> Value {
+    json!({
+        "sessionId": session,
+        "timestamp": 1798342472565u64,
+        "cwd": "/home/user/project",
+        "toolCallId": "call_2",
+        "toolName": tool,
+        "toolArgs": args
+    })
+}
+
+#[test]
+fn copilot_events_are_answered_in_copilots_shape() {
+    let sandbox = Sandbox::new("copilot-hook");
+    // Copilot ends shell output with a line about the shell.
+    let shown = format!("{}<shellId: 1 completed with exit code 0>", listing("src"));
+    let answer = sandbox
+        .hook(&copilot_after("c1", "bash", &shown))
+        .expect("a long listing is packed");
+    assert_eq!(
+        answer.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["modifiedResult"]
+    );
+    assert_eq!(answer["modifiedResult"]["resultType"], "success");
+    let packed = answer["modifiedResult"]["textResultForLlm"]
+        .as_str()
+        .unwrap();
+    assert!(packed.starts_with("[steno:3 §"));
+    assert!(packed.contains("\n§1=/home/user/project/src/components/widgets\n"));
+    assert_eq!(steno::pack::unpack(packed).unwrap(), shown);
+
+    // The numbers go on, and a file list from `glob` is packed as well.
+    let second = sandbox
+        .hook(&copilot_after("c1", "glob", &listing("lib")))
+        .unwrap();
+    assert!(second["modifiedResult"]["textResultForLlm"]
+        .as_str()
+        .unwrap()
+        .contains("\n§2=/home/user/project/lib/components/widgets\n"));
+
+    // A copied alias is written out before the tool runs, with no decision
+    // about permission attached. The note next to the command stays.
+    let answer = sandbox
+        .hook(&copilot_before(
+            "c1",
+            "bash",
+            json!({"command": "diff §1/a §2/a", "description": "Compare §1", "initial_wait": 30}),
+        ))
+        .unwrap();
+    assert_eq!(
+        answer,
+        json!({"modifiedArgs": {
+            "command": "diff /home/user/project/src/components/widgets/a /home/user/project/lib/components/widgets/a",
+            "description": "Compare §1",
+            "initial_wait": 30
+        }})
+    );
+    // Text that goes into a file is left as the model wrote it, and so is
+    // everything a tool steno does not know is given.
+    for (tool, args) in [
+        (
+            "create",
+            json!({"path": "/tmp/terms.md", "file_text": "As set out in §1 above."}),
+        ),
+        (
+            "filesystem-write_file",
+            json!({"path": "§1/terms.md", "content": "As set out in §1 above."}),
+        ),
+        ("write_bash", json!({"shellId": "1", "input": "see §1\n"})),
+        ("sql", json!({"query": "select '§1'"})),
+    ] {
+        assert!(
+            sandbox.hook(&copilot_before("c1", tool, args)).is_none(),
+            "{tool}"
+        );
+    }
+
+    // A command that writing an alias out would change is stopped, with the
+    // reason in the words Copilot hands to the model.
+    let spaced: String = (0..40)
+        .map(|i| format!("/Users/me/Library/Application Support/My App/cache/entry_{i}.bin\n"))
+        .collect();
+    sandbox.hook(&copilot_after("c1", "bash", &spaced)).unwrap();
+    let answer = sandbox
+        .hook(&copilot_before(
+            "c1",
+            "bash",
+            json!({"command": "rm -rf §3/entry_3.bin"}),
+        ))
+        .unwrap();
+    assert_eq!(
+        answer.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["permissionDecision", "permissionDecisionReason"]
+    );
+    assert_eq!(answer["permissionDecision"], "deny");
+    let reason = answer["permissionDecisionReason"].as_str().unwrap();
+    assert!(
+        reason.contains("§3 stands for")
+            && reason.contains("/Users/me/Library/Application Support/My App/cache"),
+        "{reason}"
+    );
+
+    // Quiet cases: a file that was read, a failed result, a failure event,
+    // another session, the start and the end of a session.
+    assert!(sandbox
+        .hook(&copilot_after("c1", "view", &listing("src")))
+        .is_none());
+    let mut failed = copilot_after("c1", "bash", &listing("src"));
+    failed["toolResult"]["resultType"] = json!("failure");
+    assert!(sandbox.hook(&failed).is_none());
+    assert!(sandbox
+        .hook(&json!({"sessionId": "c1", "toolName": "bash", "toolArgs": {"command": "cat §1/a"}, "error": "exit 1"}))
+        .is_none());
+    assert!(sandbox
+        .hook(&copilot_before(
+            "c2",
+            "bash",
+            json!({"command": "cat §1/a"})
+        ))
+        .is_none());
+    assert!(sandbox
+        .hook(&json!({"sessionId": "c1", "source": "new", "initialPrompt": "hello"}))
+        .is_none());
+    assert!(sandbox
+        .hook(&json!({"sessionId": "c1", "reason": "complete"}))
+        .is_none());
+    // No session named: nothing is packed, so no number is handed out twice.
+    let mut nameless = copilot_after("c1", "bash", &listing("src"));
+    nameless["sessionId"] = json!(12345);
+    assert!(sandbox.hook(&nameless).is_none());
+    nameless.as_object_mut().unwrap().remove("sessionId");
+    assert!(sandbox.hook(&nameless).is_none());
+}
+
+/// The path of the program inside a bash line that init wrote.
+#[cfg(unix)]
+fn program_in_line(line: &str) -> &str {
+    let rest = line.strip_prefix("if [ -x '").unwrap();
+    &rest[..rest.find("' ]; then ").unwrap()]
+}
+
+#[test]
+fn init_for_copilot_writes_a_hook_file_of_its_own_and_uninstall_deletes_it() {
+    let sandbox = Sandbox::new("copilot-init");
+    let file = sandbox.copilot_file();
+
+    // --print shows the file and writes nothing.
+    let out = sandbox.run(&["init", "--copilot", "--print"], "", &[]);
+    assert!(out.status.success());
+    let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(!file.exists());
+
+    let out = sandbox.run(&["init", "--copilot"], "", &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let written = read_json(&file);
+    assert_eq!(written, printed);
+    assert_eq!(written["version"], 1);
+    let after = &written["hooks"]["postToolUse"][0];
+    assert_eq!(after["type"], "command");
+    assert_eq!(
+        after["matcher"],
+        "bash|read_bash|powershell|read_powershell|grep|rg|glob"
+    );
+    assert_eq!(after["timeoutSec"], 10);
+    let before = &written["hooks"]["preToolUse"][0];
+    assert_eq!(
+        before["matcher"],
+        "bash|powershell|view|create|edit|grep|glob|task"
+    );
+    for entry in [after, before] {
+        let bash = entry["bash"].as_str().unwrap();
+        assert!(
+            bash.starts_with("if [ -x '") && bash.ends_with(" hook || true; fi"),
+            "{bash}"
+        );
+        assert!(entry["powershell"].as_str().unwrap().ends_with("; exit 0"));
+    }
+    // Claude Code's settings are not touched.
+    assert!(!sandbox.settings().exists());
+
+    // A second run changes nothing.
+    let again = sandbox.run(&["init", "--copilot"], "", &[]);
+    assert!(String::from_utf8_lossy(&again.stdout).contains("Nothing to do"));
+    assert_eq!(read_json(&file), written);
+
+    // The line that init wrote runs under sh, packs, and cannot fail.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let line = after["bash"].as_str().unwrap();
+        let run = |line: &str, input: &str| {
+            let child = Command::new("sh")
+                .args(["-c", line])
+                .env("STENO_CONFIG_DIR", sandbox.root.join("steno"))
+                .env_remove("STENO_OFF")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            feed(child, input)
+        };
+        let event = copilot_after("c1", "bash", &listing("src")).to_string();
+        let out = run(line, &event);
+        assert!(out.status.success());
+        let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(answer["modifiedResult"]["textResultForLlm"].is_string());
+
+        // Copilot refuses a tool call when a hook before it fails. So the
+        // line must end well when the program is gone, when the input is no
+        // event at all, and when the program itself fails.
+        let program = program_in_line(line);
+        let gone = line.replace(program, "/nowhere/deemuk");
+        let out = run(&gone, &event);
+        assert!(out.status.success());
+        assert!(out.stdout.is_empty());
+        assert!(run(line, "not json").status.success());
+
+        let broken = sandbox.root.join("broken").join("deemuk");
+        std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
+        std::fs::write(&broken, "#!/bin/sh\ncat >/dev/null\nexit 3\n").unwrap();
+        std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let failing = line.replace(program, broken.to_str().unwrap());
+        assert!(run(&failing, &event).status.success());
+        // The same program without the guard is what Copilot would refuse on.
+        let unguarded = failing.replace(" hook || true; fi", " hook; fi");
+        assert_eq!(run(&unguarded, &event).status.code(), Some(3));
+    }
+
+    // Session files are kept while Claude Code's hooks still use them.
+    let sessions = sandbox.root.join("steno").join("sessions");
+    sandbox
+        .hook(&copilot_after("c9", "bash", &listing("src")))
+        .unwrap();
+    assert!(sessions.join("c9.json").is_file());
+    assert!(sandbox.run(&["init"], "", &[]).status.success());
+    let out = sandbox.run(&["uninstall", "--copilot"], "", &[]);
+    assert!(out.status.success());
+    assert!(!file.exists());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Kept the session files"));
+    assert!(sessions.join("c9.json").is_file());
+    // And the other way round, then both gone.
+    assert!(sandbox
+        .run(&["init", "--copilot"], "", &[])
+        .status
+        .success());
+    let out = sandbox.run(&["uninstall"], "", &[]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Kept the session files"));
+    assert!(sessions.join("c9.json").is_file());
+    let out = sandbox.run(&["uninstall", "--copilot"], "", &[]);
+    assert!(out.status.success());
+    assert!(!file.exists());
+    assert!(!sessions.exists());
+    // Nothing left to remove is not an error.
+    let out = sandbox.run(&["uninstall", "--copilot"], "", &[]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("No steno hook file"));
+}
+
+#[test]
+fn a_copilot_hook_file_steno_did_not_write_or_someone_changed_is_left_alone() {
+    let sandbox = Sandbox::new("copilot-theirs");
+    let file = sandbox.copilot_file();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let theirs = "{\"version\": 1, \"hooks\": {\"sessionStart\": [{\"type\": \"command\", \"bash\": \"./hello.sh\"}]}}\n";
+    std::fs::write(&file, theirs).unwrap();
+
+    let refused_and_left = |content: &str| {
+        let out = sandbox.run(&["init", "--copilot"], "", &[]);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Nothing was changed"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), content);
+
+        let out = sandbox.run(&["doctor", "--copilot"], "", &[]);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("or was changed since"));
+
+        let out = sandbox.run(&["uninstall", "--copilot"], "", &[]);
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("left alone"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), content);
+    };
+    refused_and_left(theirs);
+
+    // A file steno wrote and someone then changed by hand is theirs too:
+    // nothing they put in it is overwritten or deleted.
+    std::fs::remove_file(&file).unwrap();
+    assert!(sandbox
+        .run(&["init", "--copilot"], "", &[])
+        .status
+        .success());
+    let mut edited = read_json(&file);
+    edited["hooks"]["preToolUse"][0]["powershell"] = json!("& C:/mine/guard.ps1");
+    edited["mine"] = json!(true);
+    let edited = serde_json::to_string_pretty(&edited).unwrap();
+    std::fs::write(&file, &edited).unwrap();
+    refused_and_left(&edited);
+    // A changed file may still run the hook, so the sessions stay.
+    sandbox
+        .hook(&copilot_after("c1", "bash", &listing("src")))
+        .unwrap();
+    let out = sandbox.run(&["uninstall", "--copilot"], "", &[]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Kept the session files"));
+    assert!(sandbox
+        .root
+        .join("steno")
+        .join("sessions")
+        .join("c1.json")
+        .is_file());
+}
+
+#[test]
+fn a_project_gets_its_copilot_hooks_at_the_top_of_the_repository() {
+    let sandbox = Sandbox::new("copilot-project");
+    let run_in = |folder: &Path, args: &[&str]| {
+        let mut command = sandbox.command(args);
+        command.current_dir(folder);
+        feed(command.spawn().unwrap(), "")
+    };
+    let hooks = |top: &Path| top.join(".github").join("hooks").join("steno.json");
+
+    // Outside a repository that is the folder itself.
+    let alone = sandbox.root.join("alone");
+    std::fs::create_dir_all(&alone).unwrap();
+    assert!(run_in(&alone, &["init", "--copilot", "--project"])
+        .status
+        .success());
+    assert_eq!(
+        read_json(&hooks(&alone))["hooks"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(run_in(&alone, &["uninstall", "--copilot", "--project"])
+        .status
+        .success());
+    assert!(!hooks(&alone).exists());
+
+    // Inside one, Copilot only reads the folder at the top, wherever it is
+    // started. So that is where the file goes, and where it is found again.
+    let repo = sandbox.root.join("repo");
+    let deep = repo.join("sub").join("deep");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(&deep).unwrap();
+    let out = run_in(&deep, &["init", "--copilot", "--project"]);
+    assert!(out.status.success());
+    assert!(hooks(&repo).is_file());
+    assert!(!deep.join(".github").exists());
+
+    // While the project's hooks are there, the sessions they use stay,
+    // whichever assistant is taken out and from wherever in the repository.
+    sandbox
+        .hook(&copilot_after("live", "bash", &listing("src")))
+        .unwrap();
+    let sessions = sandbox.root.join("steno").join("sessions");
+    for args in [&["uninstall"][..], &["uninstall", "--copilot"][..]] {
+        let out = run_in(&deep, args);
+        assert!(out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("Kept the session files"),
+            "{args:?}"
+        );
+        assert!(sessions.join("live.json").is_file());
+    }
+    let out = run_in(&repo, &["uninstall", "--copilot", "--project"]);
+    assert!(out.status.success());
+    assert!(!hooks(&repo).exists());
+    assert!(!sessions.exists());
+}
+
+#[test]
+fn doctor_reports_on_the_copilot_setup() {
+    let sandbox = Sandbox::new("copilot-doctor");
+    let missing = sandbox.run(&["doctor", "--copilot"], "", &[]);
+    assert!(!missing.status.success());
+    let text = String::from_utf8_lossy(&missing.stdout).to_string();
+    assert!(
+        text.contains("is not there. Run: deemuk init --copilot"),
+        "{text}"
+    );
+
+    sandbox.run(&["init", "--copilot"], "", &[]);
+    let text =
+        String::from_utf8_lossy(&sandbox.run(&["doctor", "--copilot"], "", &[]).stdout).to_string();
+    assert!(text.contains("both hooks are set up in"), "{text}");
+    for check in [
+        "a sample listing packs and restores exactly",
+        "an alias copied into a command is written out in full",
+        "a command is stopped, not changed, when the alias in it has a space",
+    ] {
+        assert!(text.contains(&format!("ok      {check}")), "{text}");
+    }
+
+    // With Copilot CLI on the PATH a good setup ends well, whatever its
+    // version line looks like.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = sandbox.root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        for (line, shown) in [
+            (
+                "GitHub Copilot CLI 1.0.129.",
+                "ok      GitHub Copilot CLI 1.0.129 ",
+            ),
+            (
+                "GitHub Copilot CLI 1.0.130-0.",
+                "ok      GitHub Copilot CLI 1.0.130 ",
+            ),
+            (
+                "GitHub Copilot CLI, newest",
+                "note    could not read a version number",
+            ),
+        ] {
+            let script = bin.join("copilot");
+            std::fs::write(&script, format!("#!/bin/sh\necho '{line}'\n")).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let out = sandbox.run(&["doctor", "--copilot"], "", &[("PATH", &path)]);
+            let text = String::from_utf8_lossy(&out.stdout).to_string();
+            assert!(text.contains(shown), "{line}: {text}");
+            assert!(out.status.success(), "{line}: {text}");
+        }
+    }
+
+    // A file that points at a copy of the program that is gone.
+    let file = sandbox.copilot_file();
+    let moved = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("deemuk", "elsewhere/deemuk");
+    std::fs::write(&file, moved).unwrap();
+    let text =
+        String::from_utf8_lossy(&sandbox.run(&["doctor", "--copilot"], "", &[]).stdout).to_string();
+    assert!(
+        text.contains("points to a program that is not there"),
+        "{text}"
+    );
+}
+
+/// The PowerShell line of the hook file, run the way a shell on Windows
+/// runs a line: the program is in a folder whose name has a space and a
+/// typographic apostrophe, which PowerShell reads as a quote.
+#[cfg(windows)]
+#[test]
+fn the_powershell_line_init_writes_runs_and_cannot_fail() {
+    let sandbox = Sandbox::new("powershell");
+    let bin = sandbox.root.join("Tom\u{2019}s tools");
+    std::fs::create_dir_all(&bin).unwrap();
+    let program = bin.join("deemuk.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_deemuk"), &program).unwrap();
+    let init = sandbox.command(&["init", "--copilot"]);
+    let out = Command::new(&program)
+        .args(["init", "--copilot"])
+        .current_dir(&sandbox.root)
+        .envs(init.get_envs().filter_map(|(k, v)| Some((k, v?))))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let written = read_json(&sandbox.copilot_file());
+    let line = written["hooks"]["preToolUse"][0]["powershell"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        line.contains("Tom\u{2019}\u{2019}s tools/deemuk.exe"),
+        "{line}"
+    );
+
+    let packs = copilot_after("p1", "powershell", &listing("src")).to_string();
+    let mut ran = 0;
+    for shell in ["powershell", "pwsh"] {
+        let run = |line: &str, input: &str| -> Option<Output> {
+            let child = Command::new(shell)
+                .args(["-NoProfile", "-NonInteractive", "-Command", line])
+                .env("STENO_CONFIG_DIR", sandbox.root.join("steno"))
+                .env_remove("STENO_OFF")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .ok()?;
+            Some(feed(child, input))
+        };
+        let Some(out) = run(&line, &packs) else {
+            continue;
+        };
+        ran += 1;
+        let complaint = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(out.status.success(), "{shell}: {complaint}");
+        let answer: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{shell}: {e}: {complaint}"));
+        let packed = answer["modifiedResult"]["textResultForLlm"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            steno::pack::unpack(packed).unwrap(),
+            listing("src"),
+            "{shell}"
+        );
+
+        // The program gone, or input that is no event: the line still ends
+        // well, because Copilot refuses a tool call when a hook fails.
+        let gone = line.replace("deemuk.exe", "deemuk-gone.exe");
+        let out = run(&gone, &packs).unwrap();
+        assert!(out.status.success(), "{shell}");
+        assert!(out.stdout.is_empty(), "{shell}");
+        assert!(run(&line, "not json").unwrap().status.success(), "{shell}");
+    }
+    assert!(ran > 0, "no PowerShell to run the line with");
 }

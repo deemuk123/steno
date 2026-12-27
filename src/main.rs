@@ -58,39 +58,49 @@ enum Commands {
         #[arg(long)]
         strict: bool,
     },
-    /// Set up Claude Code to pack long tool output before the model reads it
+    /// Set up a coding assistant to pack long tool output before the model reads it
     #[command(
-        long_about = "Set up Claude Code to pack long tool output before the model reads it.\n\n\
-        Adds two hooks to Claude Code's settings file. After a shell command or a search, \
-        the output is packed if that saves tokens. Before a tool runs, an alias the model \
-        copied into a command, a path, a search or a subagent's prompt is written out in \
-        full. Text a tool writes into a file, and the input of tools steno does not know, \
-        are never changed. A command is stopped, and the model told why, when an alias in \
-        it stands for text a shell would not read as plain text.\n\n\
-        Nothing else in the settings file is changed, and the first time a copy of the \
-        file as it was is kept next to it."
+        long_about = "Set up a coding assistant to pack long tool output before the model reads it.\n\n\
+        Adds two hooks. After a shell command or a search, the output is packed if that \
+        saves tokens. Before a tool runs, an alias the model copied into a command, a path, \
+        a search or a subagent's prompt is written out in full. Text a tool writes into a \
+        file, and the input of tools steno does not know, are never changed. A command is \
+        stopped, and the model told why, when an alias in it stands for text a shell would \
+        not read as plain text.\n\n\
+        Without --copilot the hooks go into Claude Code's settings file. Nothing else in that \
+        file is changed, and the first time a copy of the file as it was is kept next to it. With --copilot \
+        they go into a hook file of their own for GitHub Copilot CLI."
     )]
     Init {
-        /// Change this project's .claude/settings.json instead of your user settings
+        /// Set up GitHub Copilot CLI instead of Claude Code
+        #[arg(long)]
+        copilot: bool,
+        /// Set up this project only (.claude/settings.json in this folder, or with --copilot .github/hooks/steno.json at the top of the repository)
         #[arg(long)]
         project: bool,
-        /// Show the new settings file without writing it
+        /// Show the file that would be written without writing it
         #[arg(long)]
         print: bool,
     },
     /// Remove the hooks that `init` added
     Uninstall {
-        /// Change this project's .claude/settings.json instead of your user settings
+        /// Remove the hooks for GitHub Copilot CLI instead of Claude Code
+        #[arg(long)]
+        copilot: bool,
+        /// Remove them from this project instead of your user settings
         #[arg(long)]
         project: bool,
     },
-    /// Check that the Claude Code setup works
+    /// Check that the setup `init` made works
     Doctor {
-        /// Look at this project's .claude/settings.json instead of your user settings
+        /// Check the setup for GitHub Copilot CLI instead of Claude Code
+        #[arg(long)]
+        copilot: bool,
+        /// Look at this project's setup instead of your user settings
         #[arg(long)]
         project: bool,
     },
-    /// Handle one hook event from stdin (called by Claude Code, not by hand)
+    /// Handle one hook event from stdin (called by the assistant, not by hand)
     Hook,
     /// Shorten text with the fixed phrase dictionary (older mode; does not save tokens)
     Compress {
@@ -336,9 +346,22 @@ fn main() {
         }
 
         Commands::Hook => assistant::hook(),
-        Commands::Init { project, print } => assistant::init(project, print),
-        Commands::Uninstall { project } => assistant::uninstall(project),
-        Commands::Doctor { project } => assistant::doctor(project),
+        Commands::Init {
+            copilot: true,
+            project,
+            print,
+        } => assistant::init_copilot(project, print),
+        Commands::Init { project, print, .. } => assistant::init(project, print),
+        Commands::Uninstall {
+            copilot: true,
+            project,
+        } => assistant::uninstall_copilot(project),
+        Commands::Uninstall { project, .. } => assistant::uninstall(project),
+        Commands::Doctor {
+            copilot: true,
+            project,
+        } => assistant::doctor_copilot(project),
+        Commands::Doctor { project, .. } => assistant::doctor(project),
 
         Commands::Unpack { file, strict } => {
             let input = read_input(file).unwrap_or_else(|e| die(e));
