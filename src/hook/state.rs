@@ -2,26 +2,28 @@
 //! it has handed out and what each stands for.
 //!
 //! This is the only thing steno writes to disk on its own. It is needed so
-//! that every alias in a session has a number of its own, and so that an
-//! alias the model copies into a command can be written out in full again.
-//! The file lives in the config folder under `sessions/` and holds the alias
-//! values, which are pieces of the session's tool output (mostly paths).
+//! that every alias in a session has a number of its own, and so that the
+//! model can be told what an alias stands for when it copies one into a tool
+//! call. The file lives in the config folder under `sessions/` and holds the
+//! alias values, which are pieces of the session's tool output (mostly paths).
 
 use crate::pack::Alias;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// Most aliases one session file holds. A number is never handed out twice in
 /// a session, so that an alias the model copies late in a long session cannot
-/// be written out as something else. Past this many, the oldest are forgotten
-/// and are then left as the model wrote them.
+/// be taken for another one. Past this many, the oldest are forgotten and a
+/// call that holds one of them runs as the model wrote it.
 const REMEMBERED: usize = 5000;
+/// Most stopped calls a session remembers, to let each through when it comes
+/// again unchanged.
+const CALLS_REMEMBERED: usize = 64;
 /// Session files untouched for this long are removed.
-const KEEP_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+const KEEP_FOR: Duration = Duration::from_secs(45 * 24 * 60 * 60);
 /// How long to wait for another hook call of the same session.
 const LOCK_WAIT: Duration = Duration::from_secs(3);
 
@@ -30,9 +32,12 @@ pub struct SessionState {
     /// Number the next alias gets. Zero in a new state means 1.
     #[serde(default)]
     next: usize,
-    /// How many aliases in tool inputs were written out in full so far.
+    /// How many tool calls were stopped because of an alias in their input.
     #[serde(default)]
-    expansions: u64,
+    stops: u64,
+    /// The newest stopped calls, each as a short fingerprint.
+    #[serde(default)]
+    stopped: Vec<String>,
     #[serde(default)]
     aliases: Vec<Remembered>,
     #[serde(skip)]
@@ -101,16 +106,28 @@ impl SessionState {
         self.aliases.is_empty()
     }
 
-    /// Adds to the count of aliases written out in tool inputs.
-    pub fn count_expansions(&mut self, count: usize) {
-        self.expansions += count as u64;
+    /// Decides whether the call with this fingerprint is stopped. True the
+    /// first time a call is seen, and the call is then remembered; false when
+    /// the same call comes again, which lets it run as it is.
+    pub fn stop_once(&mut self, call: &str) -> bool {
+        if self.stopped.iter().any(|known| known == call) {
+            return false;
+        }
+        self.stopped.push(call.to_string());
+        if self.stopped.len() > CALLS_REMEMBERED {
+            let extra = self.stopped.len() - CALLS_REMEMBERED;
+            self.stopped.drain(..extra);
+        }
+        self.stops += 1;
         self.dirty = true;
+        true
     }
 
-    /// Aliases written out in tool inputs so far. A model that reads packed
-    /// text well rarely copies an alias, so this number is worth watching.
-    pub fn expansions(&self) -> u64 {
-        self.expansions
+    /// Tool calls stopped so far because of an alias in their input. A model
+    /// that reads packed text well rarely copies an alias, so this number is
+    /// worth watching.
+    pub fn stops(&self) -> u64 {
+        self.stops
     }
 
     /// How many aliases the session knows.
@@ -138,8 +155,14 @@ fn file_for(dir: &Path, session_id: &str) -> Option<PathBuf> {
 /// back if it changed. Calls for the same session wait for each other.
 ///
 /// Returns `None`, without running `work`, when the state cannot be used:
-/// an unusable session id, a folder that cannot be written, or another call
-/// that holds the file for too long.
+/// an unusable session id, a folder that cannot be written, another call
+/// that holds the session for too long, or a state file that cannot be
+/// read. In the last case nothing is started over: numbers that began again
+/// at 1 would give an alias the model still has in front of it a second
+/// meaning.
+///
+/// The state is saved through a file of another name that then takes the
+/// place of the old one, so a save that fails halfway leaves the old state.
 pub fn with_session<T>(
     dir: &Path,
     session_id: &str,
@@ -147,32 +170,34 @@ pub fn with_session<T>(
 ) -> Option<T> {
     let path = file_for(dir, session_id)?;
     std::fs::create_dir_all(dir).ok()?;
-    let is_new = !path.exists();
-    let mut file = OpenOptions::new()
-        .read(true)
+    // The lock is a file of its own, because the state file is replaced.
+    let lock_file = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(&path)
+        .open(path.with_extension("lock"))
         .ok()?;
-    lock(&file)?;
-    if is_new {
-        remove_old(dir);
-    }
+    lock(&lock_file)?;
 
-    let mut text = String::new();
-    file.read_to_string(&mut text).ok()?;
-    // A file that cannot be read as state (cut off by a crash, say) starts over.
-    let mut state: SessionState = serde_json::from_str(&text).unwrap_or_default();
+    let mut state = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str::<SessionState>(&text).ok()?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            remove_old(dir);
+            SessionState::default()
+        }
+        Err(_) => return None,
+    };
     let result = work(&mut state);
     if state.dirty {
         let json = serde_json::to_string(&state).ok()?;
-        file.seek(SeekFrom::Start(0)).ok()?;
-        file.set_len(0).ok()?;
-        file.write_all(json.as_bytes()).ok()?;
-        file.flush().ok()?;
+        let new = path.with_extension("new");
+        let saved = std::fs::write(&new, json).and_then(|()| std::fs::rename(&new, &path));
+        if saved.is_err() {
+            let _ = std::fs::remove_file(&new);
+            return None;
+        }
     }
-    let _ = file.unlock();
+    let _ = lock_file.unlock();
     Some(result)
 }
 
@@ -192,6 +217,7 @@ fn lock(file: &File) -> Option<()> {
     }
 }
 
+/// Removes the files of sessions nobody has used for a long time.
 fn remove_old(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -205,15 +231,18 @@ fn remove_old(dir: &Path) {
             .ok()
             .and_then(|modified| now.duration_since(modified).ok())
             .is_some_and(|age| age > KEEP_FOR);
-        if old && path.extension().is_some_and(|e| e == "json") {
+        let ours = path
+            .extension()
+            .is_some_and(|e| e == "json" || e == "lock" || e == "new");
+        if old && ours {
             let _ = std::fs::remove_file(path);
         }
     }
 }
 
-/// Totals over every session file in `dir`: sessions, aliases, expansions.
+/// Totals over every session file in `dir`: sessions, aliases, stopped calls.
 pub fn totals(dir: &Path) -> BTreeMap<&'static str, u64> {
-    let mut totals = BTreeMap::from([("sessions", 0), ("aliases", 0), ("expansions", 0)]);
+    let mut totals = BTreeMap::from([("sessions", 0), ("aliases", 0), ("stops", 0)]);
     let Ok(entries) = std::fs::read_dir(dir) else {
         return totals;
     };
@@ -226,7 +255,7 @@ pub fn totals(dir: &Path) -> BTreeMap<&'static str, u64> {
         };
         *totals.get_mut("sessions").unwrap() += 1;
         *totals.get_mut("aliases").unwrap() += state.aliases.len() as u64;
-        *totals.get_mut("expansions").unwrap() += state.expansions;
+        *totals.get_mut("stops").unwrap() += state.stops;
     }
     totals
 }
@@ -284,10 +313,16 @@ mod tests {
         with_session(&dir, "s-1", |s| {
             assert_eq!(s.next_alias(), 2);
             assert_eq!(s.value('§', 1), Some("/a/b"));
-            s.count_expansions(3);
+            assert!(s.stop_once("call-a"));
+            assert!(!s.stop_once("call-a"));
+            assert!(s.stop_once("call-b"));
         })
         .unwrap();
-        assert_eq!(with_session(&dir, "s-1", |s| s.expansions()), Some(3));
+        assert_eq!(with_session(&dir, "s-1", |s| s.stops()), Some(2));
+        assert_eq!(
+            with_session(&dir, "s-1", |s| s.stop_once("call-a")),
+            Some(false)
+        );
         // Another session starts fresh.
         assert_eq!(with_session(&dir, "s-2", |s| s.is_empty()), Some(true));
         assert_eq!(totals(&dir)["aliases"], 1);
@@ -300,10 +335,49 @@ mod tests {
         for id in ["", "../escape", "a/b", "a b", "x.json"] {
             assert_eq!(with_session(&dir, id, |_| ()), None, "{id:?}");
         }
+        // A state file that cannot be read is not started over at 1: the
+        // session gets no state at all, and the file stays for a person to
+        // look at.
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("broken.json"), "{ not json").unwrap();
-        assert_eq!(with_session(&dir, "broken", |s| s.next_alias()), Some(1));
+        for broken in ["{ not json", ""] {
+            std::fs::write(dir.join("broken.json"), broken).unwrap();
+            assert_eq!(with_session(&dir, "broken", |s| s.next_alias()), None);
+            assert_eq!(
+                std::fs::read_to_string(dir.join("broken.json")).unwrap(),
+                broken
+            );
+        }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_save_that_cannot_finish_leaves_the_old_state() {
+        let dir = temp_dir("halfway");
+        with_session(&dir, "s", |s| s.remember('§', &[alias(1, "/a/b")])).unwrap();
+        let before = std::fs::read_to_string(dir.join("s.json")).unwrap();
+        // The place the new state is written to first is taken by a folder,
+        // as a stand-in for a full disk.
+        std::fs::create_dir(dir.join("s.new")).unwrap();
+        assert_eq!(
+            with_session(&dir, "s", |s| s.remember('§', &[alias(2, "/c/d")])),
+            None
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("s.json")).unwrap(), before);
+        std::fs::remove_dir(dir.join("s.new")).unwrap();
+        assert_eq!(with_session(&dir, "s", |s| s.next_alias()), Some(2));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_newest_stopped_calls_are_remembered() {
+        let mut state = SessionState::default();
+        for n in 0..CALLS_REMEMBERED + 5 {
+            assert!(state.stop_once(&format!("call-{n}")));
+        }
+        assert!(!state.stop_once(&format!("call-{}", CALLS_REMEMBERED + 4)));
+        // The oldest are forgotten, so such a call is asked about once more.
+        assert!(state.stop_once("call-0"));
+        assert_eq!(state.stops(), CALLS_REMEMBERED as u64 + 6);
     }
 
     #[test]

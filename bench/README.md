@@ -76,7 +76,7 @@ The large model answered every question the same on both forms, and always with 
 
 The small model found the right line in the packed text at least as often as in the original (170 against 158; most of the gap is one file, `cargo-lock.txt`, where it lost its place in the original 15 times and in the packed text once). But in 32 answers it gave the line the way the packed text shows it, with `§6` where the path belongs. It also counted one line too many in three count questions, where the word asked for was part of an alias and so stood once in the list of aliases.
 
-So a small model reads packed text fine and sometimes speaks in it. In a coding assistant the hook writes such an alias out again before a tool runs, but an answer to a person can still carry one. That is a real limit, and it is listed in the main README.
+So a small model reads packed text fine and sometimes speaks in it. In a coding assistant the hook stops a tool call with such an alias in it and tells the model what it stands for, but an answer to a person can still carry one. That is a real limit, and it is listed in the main README.
 
 ## Rules for numbers in this project
 
