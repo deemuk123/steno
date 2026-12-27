@@ -840,6 +840,25 @@ fn links_that_come_with_a_project_are_not_read_or_written_through() {
     assert!(run_in(&six, &["init", "--project"]).status.success());
     assert!(settings.symlink_metadata().unwrap().is_file());
 
+    // `uninstall` looks into the project's files to see whether hooks are
+    // still set up there. A link among them is not followed, here to a pipe
+    // that would never give an answer, and the session files are kept.
+    let seven = project("seven");
+    std::fs::create_dir_all(seven.join(".claude")).unwrap();
+    let pipe = sandbox.root.join("pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    symlink(&pipe, seven.join(".claude").join("settings.local.json")).unwrap();
+    sandbox.hook(&after_bash("s7", &listing("src"))).unwrap();
+    for args in [&["uninstall"][..], &["uninstall", "--copilot"][..]] {
+        let out = run_in(&seven, args);
+        assert!(out.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("Kept the session files"),
+            "{args:?}"
+        );
+    }
+
     // After all of that, what belongs to the user is as it was.
     assert_eq!(std::fs::read_to_string(sandbox.settings()).unwrap(), mine);
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), "my notes");
@@ -885,6 +904,78 @@ fn doctor_does_not_wait_for_an_assistant_that_never_answers() {
     assert!(text.contains("Run: deemuk init --project"), "{text}");
 }
 
+/// `doctor` tries the hook in a temporary folder. A link put there under
+/// the name it would use must not lead it into a folder of the user's.
+#[cfg(unix)]
+#[test]
+fn doctor_makes_its_temporary_folder_itself() {
+    let sandbox = Sandbox::new("planted-temp");
+    assert!(sandbox.run(&["init"], "", &[]).status.success());
+    let mine = sandbox.root.join("mine");
+    let temp = sandbox.root.join("temp");
+    std::fs::create_dir_all(&mine).unwrap();
+    std::fs::create_dir_all(&temp).unwrap();
+    let old = mine.join("package.json");
+    std::fs::write(&old, "{}").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(90 * 86400))
+        .unwrap();
+
+    // The shell plants the links under its own process id and then becomes
+    // the program, which keeps that id.
+    let shell = sandbox.command(&[]);
+    let program = shell.get_program().to_owned();
+    let envs: Vec<_> = shell
+        .get_envs()
+        .filter_map(|(k, v)| Some((k.to_owned(), v?.to_owned())))
+        .collect();
+    let mut shell = Command::new("sh");
+    shell
+        .args([
+            "-c",
+            "ln -s \"$MINE\" \"$TMPDIR/steno-doctor-$$\"; ln -s \"$MINE\" \"$TMPDIR/steno-doctor-$$-0\"; exec \"$PROGRAM\" doctor",
+        ])
+        .current_dir(&sandbox.root)
+        .envs(envs)
+        .env("MINE", &mine)
+        .env("TMPDIR", &temp)
+        .env("PROGRAM", program);
+    let out = finish(&mut shell);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        text.contains("ok      a sample listing packs and restores exactly"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&mine)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect::<Vec<_>>(),
+        ["package.json"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_settings_file_marked_read_only_is_not_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new("read-only");
+    let before = "{\"model\": \"a\"}\n";
+    std::fs::write(sandbox.settings(), before).unwrap();
+    std::fs::set_permissions(sandbox.settings(), std::fs::Permissions::from_mode(0o444)).unwrap();
+    let out = sandbox.run(&["init"], "", &[]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("is read-only. Nothing was changed"));
+    assert_eq!(std::fs::read_to_string(sandbox.settings()).unwrap(), before);
+    assert!(!sandbox
+        .settings()
+        .with_extension("json.before-steno")
+        .exists());
+}
+
 /// Package managers keep each version in a folder of its own and one link
 /// to the current one. The hook line must name the link, or it stops
 /// working with the next upgrade.
@@ -918,6 +1009,31 @@ fn a_program_reached_through_a_link_on_the_path_is_named_by_that_link() {
                 .env("PATH", &path),
         )
     };
+    // A link further down the PATH than the program itself is not the name
+    // a shell would find, and may be anyone's.
+    let behind = sandbox.root.join("behind");
+    std::fs::create_dir_all(&behind).unwrap();
+    std::os::unix::fs::symlink(&real, behind.join("deemuk")).unwrap();
+    let envs = sandbox.command(&[]);
+    let out = finish(
+        Command::new(&real)
+            .args(["init", "--print"])
+            .current_dir(&sandbox.root)
+            .envs(envs.get_envs().filter_map(|(k, v)| Some((k, v?))))
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}:{}",
+                    real.parent().unwrap().display(),
+                    std::env::var("PATH").unwrap_or_default(),
+                    behind.display()
+                ),
+            ),
+    );
+    let printed = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(printed.contains("Cellar/2.0.0/bin/deemuk"), "{printed}");
+    assert!(!printed.contains("behind"), "{printed}");
+
     assert!(through_the_link(&["init"]).status.success());
     let line = read_json(&sandbox.settings())["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
         .as_str()

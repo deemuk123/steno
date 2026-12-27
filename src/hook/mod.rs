@@ -313,31 +313,42 @@ fn stop_once(
         return None;
     }
     let markers = state.markers();
-    let mut texts: Vec<&str> = Vec::new();
+    let mut texts: Vec<(&str, &str)> = Vec::new();
     for name in fields {
         match input.get(*name) {
-            Some(Value::String(text)) => texts.push(text),
-            Some(Value::Array(items)) => texts.extend(items.iter().filter_map(Value::as_str)),
+            Some(Value::String(text)) => texts.push((name, text)),
+            Some(Value::Array(items)) => {
+                texts.extend(items.iter().filter_map(Value::as_str).map(|t| (*name, t)))
+            }
             _ => {}
         }
     }
+    let mut hasher = Sha256::new();
     let message = {
         let mut found: Vec<Found<'_>> = Vec::new();
-        for text in &texts {
+        for (_, text) in &texts {
             aliases_in(text, &markers, state, &mut found);
         }
         if found.is_empty() {
             return None;
         }
+        // What the model was told about is part of what it answers. If the
+        // session has handed out another alias of this call since, the call
+        // is a new question.
+        for alias in &found {
+            hasher.update(format!("{}{}\0", alias.marker, alias.number));
+        }
         (message_for(&found), found.len())
     };
 
     // The same call a second time is the model's answer that it means the
-    // characters themselves. It runs as it is.
-    let mut hasher = Sha256::new();
+    // characters themselves. It runs as it is. The same call is: this tool,
+    // and the same text in each field that is looked at.
     hasher.update(tool.as_bytes());
-    for text in &texts {
+    for (name, text) in &texts {
         hasher.update([0u8]);
+        hasher.update(name.as_bytes());
+        hasher.update([1u8]);
         hasher.update(text.as_bytes());
     }
     let call = hex::encode(&hasher.finalize()[..8]);
@@ -844,6 +855,63 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn only_the_very_same_call_runs_the_second_time() {
+        let stopped = |state: &mut SessionState, tool: &str, input: Value| {
+            matches!(
+                handle(&before(tool, input), Some(state)).1,
+                Outcome::Stopped { .. }
+            )
+        };
+        let mut state = session();
+        // The same text in another field is another call.
+        assert!(stopped(
+            &mut state,
+            "Grep",
+            json!({"pattern": "§1", "path": "x"})
+        ));
+        assert!(stopped(
+            &mut state,
+            "Grep",
+            json!({"pattern": "§1", "glob": "x"})
+        ));
+        assert!(stopped(
+            &mut state,
+            "Grep",
+            json!({"path": "§1", "glob": "x"})
+        ));
+        // And so is the same text given to another tool.
+        assert!(stopped(&mut state, "Read", json!({"file_path": "§1/a"})));
+        assert!(stopped(&mut state, "Write", json!({"file_path": "§1/a"})));
+        for (tool, input) in [
+            ("Grep", json!({"pattern": "§1", "path": "x"})),
+            ("Grep", json!({"glob": "x", "pattern": "§1"})),
+            ("Read", json!({"file_path": "§1/a", "limit": 20})),
+        ] {
+            assert!(!stopped(&mut state, tool, input.clone()), "{tool} {input}");
+        }
+
+        // A call that was let through while `§3` meant nothing is asked
+        // about again once the session has handed out a `§3`.
+        let call = json!({"command": "cp §1/file_3.tsx §3/"});
+        assert!(stopped(&mut state, "Bash", call.clone()));
+        assert!(!stopped(&mut state, "Bash", call.clone()));
+        let more: String = (0..40)
+            .map(|i| format!("/srv/other/place/deep/down/there/item_{i}\n"))
+            .collect();
+        assert!(matches!(
+            handle(&bash_event(&more), Some(&mut state)).1,
+            Outcome::Packed { .. }
+        ));
+        let (answer, outcome) = handle(&before("Bash", call.clone()), Some(&mut state));
+        assert!(matches!(outcome, Outcome::Stopped { aliases: 2, .. }));
+        assert!(answer
+            .unwrap()
+            .to_string()
+            .contains("§3 stands for: /srv/other"));
+        assert!(!stopped(&mut state, "Bash", call));
     }
 
     #[test]

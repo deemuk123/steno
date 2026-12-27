@@ -168,7 +168,7 @@ fn program_of_for(command: &str, windows: bool) -> Option<String> {
         program.to_string()
     } else {
         let program = command.strip_suffix(" hook")?.trim_end();
-        let plain = |c: char| c.is_alphanumeric() || "/._-:+@~,=%".contains(c);
+        let plain = |c: char| c.is_alphanumeric() || "/._-:+@~,%".contains(c);
         if !program.chars().all(|c| plain(c) || (c == '\\' && windows)) {
             return None;
         }
@@ -538,6 +538,8 @@ mod tests {
             "\"/a/deemuk\"hook",
             "\"/a/$(reboot)/deemuk\" hook",
             "/usr/bin/deemuk hook 2>>/tmp/steno.log",
+            // A variable set for a program called `hook`.
+            "WRAP=/opt/deemuk hook",
         ] {
             assert!(!is_ours(other), "{other}");
         }

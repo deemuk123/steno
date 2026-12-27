@@ -104,31 +104,44 @@ fn settings_path(project: bool) -> PathBuf {
 /// settings, say. In your own configuration a link is yours and is followed;
 /// in a project it is refused.
 fn stay_inside(root: &Path, path: &Path) {
-    let is_link = |p: &Path| {
-        p.symlink_metadata()
-            .is_ok_and(|found| found.file_type().is_symlink())
-    };
-    let mut refuse = None;
-    if is_link(path) {
-        refuse = Some(path.to_path_buf());
-    } else {
-        let mut folder = path.parent();
-        while let Some(current) = folder {
-            if current == root {
-                break;
-            }
-            if is_link(current) {
-                refuse = Some(current.to_path_buf());
-                break;
-            }
-            folder = current.parent();
-        }
-    }
-    if let Some(link) = refuse {
+    if let Some(link) = link_on_the_way(root, path) {
         die(format!(
             "{} is a link. In a project {BIN} does not read or write through a link, because the link \
              may have come with the repository and may point at a file of your own. Nothing was changed.",
             link.display()
+        ));
+    }
+}
+
+/// The link, if `path` or a folder between it and `root` is one.
+fn link_on_the_way(root: &Path, path: &Path) -> Option<PathBuf> {
+    let is_link = |p: &Path| {
+        p.symlink_metadata()
+            .is_ok_and(|found| found.file_type().is_symlink())
+    };
+    if is_link(path) {
+        return Some(path.to_path_buf());
+    }
+    let mut folder = path.parent();
+    while let Some(current) = folder {
+        if current == root {
+            break;
+        }
+        if is_link(current) {
+            return Some(current.to_path_buf());
+        }
+        folder = current.parent();
+    }
+    None
+}
+
+/// Stops if the file at `path` is marked read-only. Putting a new file in
+/// its place would get around that mark.
+fn may_be_written(path: &Path) {
+    if std::fs::metadata(path).is_ok_and(|found| found.permissions().readonly()) {
+        die(format!(
+            "{} is read-only. Nothing was changed. Make it writable and run this again.",
+            path.display()
         ));
     }
 }
@@ -268,6 +281,7 @@ pub fn init(project: bool, print: bool) {
         say!("Already set up in {}. Nothing to do.", path.display());
         return;
     }
+    may_be_written(&path);
     if let Some(original) = &original {
         keep_a_copy(&path, original);
     }
@@ -307,14 +321,16 @@ fn this_program() -> String {
 /// own and keep one link to the current one (Homebrew, Nix, GNU Stow). A hook
 /// line that named the folder of this version would stop working with the
 /// next upgrade; the link goes on working.
+///
+/// Only the first program of that name on `PATH` counts, the one a shell
+/// would run. A link further down could be anyone's.
 fn stable_name_of(program: &Path) -> Option<PathBuf> {
     let name = program.file_name()?;
-    std::env::split_paths(&std::env::var_os("PATH")?)
+    let first = std::env::split_paths(&std::env::var_os("PATH")?)
         .filter(|folder| folder.is_absolute())
         .map(|folder| folder.join(name))
-        .find(|candidate| {
-            candidate != program && candidate.canonicalize().is_ok_and(|real| real == program)
-        })
+        .find(|candidate| candidate.is_file())?;
+    (first != program && first.canonicalize().is_ok_and(|real| real == program)).then_some(first)
 }
 
 /// On Windows `canonicalize` gives `\\?\C:\...`, which shells do not accept.
@@ -338,27 +354,55 @@ fn still_set_up() -> Vec<PathBuf> {
     if let Some(user) = install::user_settings_path() {
         places.push(user);
     }
-    if let Some(here) = &here {
-        let shared = install::project_settings_path(here);
-        places.push(shared.with_file_name("settings.local.json"));
-        places.push(shared);
-    }
     places.retain(|path| holds_our_hooks(path));
-
-    let mut hook_files = Vec::new();
-    if let Some(user) = install::copilot::user_file() {
-        hook_files.push(user);
-    }
-    if let Some(here) = &here {
-        hook_files.push(install::copilot::project_file(
-            &install::copilot::project_root(here),
-        ));
-    }
     // A hook file someone changed by hand is not steno's to delete, but it
     // may well still run the hook.
-    hook_files.retain(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains(BIN)));
-    places.extend(hook_files);
+    if let Some(user) = install::copilot::user_file() {
+        if text_of(&user).is_some_and(|text| text.contains(BIN)) {
+            places.push(user);
+        }
+    }
+
+    // A project's files may have come with a repository. One that is a link,
+    // or is no plain file, is not read: it counts as a place where the hooks
+    // may still be set up.
+    if let Some(here) = &here {
+        let shared = install::project_settings_path(here);
+        let top = install::copilot::project_root(here);
+        for (root, path, settings) in [
+            (here, shared.with_file_name("settings.local.json"), true),
+            (here, shared, true),
+            (&top, install::copilot::project_file(&top), false),
+        ] {
+            let Ok(found) = path.symlink_metadata() else {
+                continue;
+            };
+            let in_doubt = link_on_the_way(root, &path).is_some() || !found.is_file();
+            let held = in_doubt
+                || if settings {
+                    holds_our_hooks(&path)
+                } else {
+                    text_of(&path).is_some_and(|text| text.contains(BIN))
+                };
+            if held {
+                places.push(path);
+            }
+        }
+    }
     places
+}
+
+/// The text of a configuration file, if it is there and of a size such a
+/// file can have.
+fn text_of(path: &Path) -> Option<String> {
+    const LARGEST: u64 = 16 * 1024 * 1024;
+    let mut text = String::new();
+    let read = std::fs::File::open(path)
+        .ok()?
+        .take(LARGEST + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (read as u64 <= LARGEST).then_some(text)
 }
 
 /// True if the settings file at `path` has a steno hook in it, or a hook
@@ -366,7 +410,7 @@ fn still_set_up() -> Vec<PathBuf> {
 /// settings counts if it names the program at all. A doubt never deletes
 /// anything.
 fn holds_our_hooks(path: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Some(text) = text_of(path) else {
         return false;
     };
     match serde_json::from_str::<Value>(text.strip_prefix(BOM).unwrap_or(&text)) {
@@ -413,6 +457,7 @@ pub fn uninstall(project: bool) {
         say!("No steno hooks in {}.", path.display());
     } else {
         debug_assert!(original.is_some());
+        may_be_written(&path);
         write_settings(&path, &render(&settings, original.as_deref()));
         say!("Removed {removed} hook(s) from {}.", path.display());
     }
@@ -516,6 +561,25 @@ pub fn uninstall_copilot(project: bool) {
     delete_sessions();
 }
 
+/// A new folder in the temporary folder that only this user can use. It is
+/// made by this call or not at all, so nothing that was put under its name
+/// beforehand is ever used.
+fn folder_of_our_own() -> Option<PathBuf> {
+    let base = std::env::temp_dir();
+    for attempt in 0..64u32 {
+        let path = base.join(format!("steno-doctor-{}-{attempt}", std::process::id()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        match builder.create(&path) {
+            Ok(()) => return Some(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 /// Counts and prints the lines of a `doctor` run.
 struct Report {
     problems: usize,
@@ -545,7 +609,10 @@ impl Report {
 
     /// Runs the hook on made-up events, with throwaway session state.
     fn try_the_hook(&mut self, copilot: bool) {
-        let scratch = std::env::temp_dir().join(format!("steno-doctor-{}", std::process::id()));
+        let Some(scratch) = folder_of_our_own() else {
+            self.note("could not make a temporary folder, so the hook was not tried".into());
+            return;
+        };
         let listing =
             |dir: &str| -> String { (0..40).map(|i| format!("{dir}/file_{i}.tsx\n")).collect() };
         let after = |text: &str| {
@@ -829,8 +896,21 @@ fn version_of(programs: &[&str]) -> Option<(String, Option<Version>)> {
             .spawn()
             .ok()
     })?;
-    // A version line is far smaller than a pipe holds, so the program can
-    // finish before anything is read.
+    // The first line is read on the side, so that a program that leaves
+    // something running with the pipe still open cannot hold this up.
+    let mut output = child.stdout.take()?;
+    let (send, line) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut printed = Vec::new();
+        let mut piece = [0u8; 512];
+        while printed.len() < 4096 && !printed.contains(&b'\n') {
+            match output.read(&mut piece) {
+                Ok(n) if n > 0 => printed.extend_from_slice(&piece[..n]),
+                _ => break,
+            }
+        }
+        let _ = send.send(printed);
+    });
     let started = std::time::Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -848,8 +928,10 @@ fn version_of(programs: &[&str]) -> Option<(String, Option<Version>)> {
     if !status.success() {
         return None;
     }
-    let mut printed = Vec::new();
-    child.stdout.take()?.read_to_end(&mut printed).ok()?;
+    let left = VERSION_WAIT.saturating_sub(started.elapsed());
+    let printed = line
+        .recv_timeout(left.max(std::time::Duration::from_millis(200)))
+        .ok()?;
     let text = String::from_utf8_lossy(&printed).trim().to_string();
     let version = text.split_whitespace().find_map(version_in);
     Some((text, version))
