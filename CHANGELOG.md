@@ -15,6 +15,7 @@
 - Library: `steno::pack::{pack, pack_with, unpack, unpack_with_limit, PackOptions, TokenCounter}`. The built-in tokenizer is the cargo feature `o200k`, on by default.
 - `bench/corpus/tool-output`: thirteen real tool outputs. `bench/tokens.py` now measures `pack` on them: 39,385 to 35,089 tokens (-10.9%), with six files unchanged.
 - `bench/reading.py`, a reading test: it asks a model the same checkable questions on original and on packed text and prints a table. First results are in `bench/README.md`.
+- `web/`: a page that runs `pack` in the browser, built from the same source files as the command-line program and checked against it byte for byte. A workflow publishes it with GitHub Pages.
 
 ### Fixed
 

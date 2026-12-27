@@ -46,6 +46,33 @@ jobs:
       - name: Run tests
         run: cargo test --locked
 
+  page:
+    name: Try-it page
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build the command-line program
+        run: cargo build --locked --release
+
+      - name: Build the page
+        run: |
+          npm ci --prefix web
+          sh web/build.sh
+
+      # The page's engine must give byte for byte what the program gives.
+      - name: Compare the page's engine with the program
+        run: node web/test.mjs
+
   build:
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}

@@ -1,3 +1,6 @@
 /target
 mempalace.yaml
 entities.json
+/web/node_modules
+/web/dist
+/web/engine/target
