@@ -181,6 +181,10 @@ What is different from Claude Code:
 
 Sessions of both assistants keep their aliases in the same folder, so `uninstall` leaves that folder alone while it can still see steno's hooks for either assistant, in your user configuration or in the folder you run it in.
 
+### In the browser
+
+[`web/`](web/) holds a page that runs `pack` on text you paste and shows the result with its token counts. The engine is the same source as the command-line program, compiled to WebAssembly, and a test compares the two byte for byte. Nothing you paste leaves your machine. [`web/README.md`](web/README.md) says how to build it; `.github/workflows/pages.yml` publishes it with GitHub Pages.
+
 ### As a library
 
 Add `deemuk` to `Cargo.toml`. The library is imported as `steno`.
