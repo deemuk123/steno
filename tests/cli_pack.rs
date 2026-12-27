@@ -92,3 +92,41 @@ fn unpack_refuses_damaged_text_with_a_clear_message() {
         .unwrap()
         .contains("alias 5"));
 }
+
+#[test]
+fn unpack_reads_packed_text_that_an_editor_saved_with_a_byte_order_mark() {
+    let input = listing();
+    let packed = run(&["pack"], input.as_bytes());
+    let mut saved = "\u{feff}".as_bytes().to_vec();
+    saved.extend_from_slice(&packed.stdout);
+    let restored = run(&["unpack"], &saved);
+    assert!(restored.status.success());
+    assert_eq!(restored.stdout, input.as_bytes());
+}
+
+#[test]
+fn unpack_warns_when_the_header_line_is_gone_and_strict_refuses() {
+    let input = listing();
+    let packed = String::from_utf8(run(&["pack"], input.as_bytes()).stdout).unwrap();
+    let headless = packed.split_once('\n').unwrap().1;
+
+    let passed = run(&["unpack"], headless.as_bytes());
+    assert!(passed.status.success());
+    assert_eq!(passed.stdout, headless.as_bytes());
+    let warning = String::from_utf8(passed.stderr).unwrap();
+    assert!(
+        warning.contains("header line is missing or damaged"),
+        "{warning}"
+    );
+
+    let strict = run(&["unpack", "--strict"], headless.as_bytes());
+    assert!(!strict.status.success());
+    assert!(strict.stdout.is_empty());
+
+    let plain = run(&["unpack"], b"just some text\n");
+    assert!(plain.status.success());
+    assert!(plain.stderr.is_empty());
+    assert!(!run(&["unpack", "--strict"], b"just some text\n")
+        .status
+        .success());
+}

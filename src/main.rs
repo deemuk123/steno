@@ -51,6 +51,10 @@ enum Commands {
     Unpack {
         /// Input file (omit to read from stdin)
         file: Option<std::path::PathBuf>,
+        /// Fail if the text does not begin with a steno header, instead of
+        /// passing it through as it is
+        #[arg(long)]
+        strict: bool,
     },
     /// Shorten text with the fixed phrase dictionary (older mode; does not save tokens)
     Compress {
@@ -176,6 +180,23 @@ fn pack_file_name(name: &str) -> Option<String> {
     plain.then(|| format!("{}.toml", stem))
 }
 
+/// True if text without a steno header still has the look of packed text: a
+/// header further down, or a legend line near the top.
+fn looks_like_damaged_pack(text: &str) -> bool {
+    text.lines().take(4).any(|line| {
+        if line.contains(steno::pack::MAGIC) {
+            return true;
+        }
+        let mut chars = line.chars();
+        let marked = chars
+            .next()
+            .is_some_and(|c| steno::pack::MARKERS.contains(&c));
+        let rest = chars.as_str();
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        marked && digits > 0 && rest[digits..].starts_with('=')
+    })
+}
+
 /// One line that says what `pack` did, in tokens.
 fn pack_summary(input: &str, packed: &steno::pack::Packed) -> String {
     use steno::pack::{Skipped, TokenCounter};
@@ -200,6 +221,10 @@ fn pack_summary(input: &str, packed: &steno::pack::Packed) -> String {
                 Skipped::NotSmallerEnough => {
                     "the packed form was not smaller by the required margin"
                 }
+                Skipped::SelfCheckFailed => {
+                    "the packed form did not restore exactly, which is a bug in steno; please report it"
+                }
+                _ => "no reason given",
             };
             if packed.changed {
                 format!("{name} tokens: {before} -> {after}; not packed ({why}), wrapped because the text itself begins with a steno header")
@@ -253,26 +278,43 @@ fn main() {
             stats,
         } => {
             let input = read_input(file).unwrap_or_else(|e| die(e));
-            let options = steno::pack::PackOptions {
-                checksum: !no_checksum,
-                note: !no_note,
-                ..Default::default()
-            };
+            let mut options = steno::pack::PackOptions::default();
+            options.checksum = !no_checksum;
+            options.note = !no_note;
             let packed = steno::pack::pack(&input, &options);
+            write_out(&packed.text).unwrap_or_else(|e| stop_on_write_error(e));
             if stats {
-                eprintln!("{}", pack_summary(&input, &packed));
+                // The text is out; a reader of the statistics that has gone
+                // away must not turn that into a failure.
+                use std::io::Write;
+                let mut err = std::io::stderr().lock();
+                let _ = writeln!(err, "{}", pack_summary(&input, &packed));
                 for alias in &packed.aliases {
-                    eprintln!(
+                    let _ = writeln!(
+                        err,
                         "  {:>2}  used {:>4}x  {}",
                         alias.number, alias.uses, alias.value
                     );
                 }
             }
-            write_out(&packed.text).unwrap_or_else(|e| stop_on_write_error(e));
         }
 
-        Commands::Unpack { file } => {
+        Commands::Unpack { file, strict } => {
             let input = read_input(file).unwrap_or_else(|e| die(e));
+            let has_header = input
+                .strip_prefix('\u{feff}')
+                .unwrap_or(&input)
+                .starts_with(steno::pack::MAGIC);
+            if !has_header {
+                if strict {
+                    die("the text does not begin with a steno header, so there is nothing to restore");
+                }
+                if looks_like_damaged_pack(&input) {
+                    eprintln!(
+                        "{BIN}: warning: this looks like packed text whose header line is missing or damaged; it is passed through as it is"
+                    );
+                }
+            }
             match steno::pack::unpack(&input) {
                 Ok(out) => write_out(&out).unwrap_or_else(|e| stop_on_write_error(e)),
                 Err(e) => die(e),

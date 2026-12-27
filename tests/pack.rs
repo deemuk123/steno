@@ -1,5 +1,6 @@
 //! The promises of `steno::pack`, checked on fixed and on generated inputs:
 //! exact restore, never more tokens than the input, same output every time.
+#![cfg(feature = "o200k")]
 
 use std::path::Path;
 use steno::pack::{
@@ -8,6 +9,13 @@ use steno::pack::{
 
 fn options() -> PackOptions {
     PackOptions::default()
+}
+
+/// The default options with one or more fields changed.
+fn with(change: impl FnOnce(&mut PackOptions)) -> PackOptions {
+    let mut options = options();
+    change(&mut options);
+    options
 }
 
 /// Packs, checks every promise, and returns the result.
@@ -45,7 +53,8 @@ fn check(input: &str, options: &PackOptions) -> steno::pack::Packed {
     } else {
         assert!(packed.aliases.is_empty());
         // Left alone, or wrapped because the text itself begins with a header.
-        assert_eq!(packed.changed, input.starts_with(MAGIC));
+        let headed = input.strip_prefix('\u{feff}').unwrap_or(input);
+        assert_eq!(packed.changed, headed.starts_with(MAGIC));
         if !packed.changed {
             assert_eq!(packed.text, input);
         }
@@ -133,15 +142,9 @@ fn a_few_repeats_that_cannot_pay_for_the_header_are_left_alone() {
 #[test]
 fn respects_size_limits_and_alias_cap() {
     let input = path_listing(60);
-    let small = PackOptions {
-        min_input_bytes: input.len() + 1,
-        ..options()
-    };
+    let small = with(|o| o.min_input_bytes = input.len() + 1);
     assert_eq!(check(&input, &small).skipped, Some(Skipped::TooSmall));
-    let large = PackOptions {
-        max_input_bytes: input.len() - 1,
-        ..options()
-    };
+    let large = with(|o| o.max_input_bytes = input.len() - 1);
     assert_eq!(check(&input, &large).skipped, Some(Skipped::TooLarge));
 
     let mut mixed = String::new();
@@ -154,10 +157,7 @@ fn respects_size_limits_and_alias_cap() {
             mixed.push_str(&format!("/srv/{dir}/item_{i}.json\n"));
         }
     }
-    let capped = PackOptions {
-        max_aliases: 1,
-        ..options()
-    };
+    let capped = with(|o| o.max_aliases = 1);
     assert_eq!(check(&mixed, &capped).aliases.len(), 1);
     assert!(check(&mixed, &options()).aliases.len() >= 3);
 }
@@ -238,6 +238,110 @@ fn a_semicolon_after_an_alias_survives() {
 }
 
 #[test]
+fn a_body_line_never_looks_like_a_legend_line() {
+    let input: String = (0..50)
+        .map(|i| format!("export APPLICATION_DEPLOYMENT_REGION_NAME=region-{i}\n"))
+        .collect();
+    let packed = check(&input, &options());
+    assert!(packed.changed);
+    let body = packed.text.split_once("\n\n").unwrap().1;
+    assert!(body.starts_with("§1;=region-0\n"), "{body}");
+    for line in body.lines() {
+        let rest = line.strip_prefix('§').unwrap_or("x");
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        assert!(!rest[digits..].starts_with('='), "{line}");
+    }
+    assert!(packed
+        .text
+        .lines()
+        .next()
+        .unwrap()
+        .contains("only ends the number"));
+}
+
+#[test]
+fn a_legend_value_never_holds_a_line_break_of_any_kind() {
+    for breaker in ['\u{2028}', '\u{2029}', '\u{85}', '\t'] {
+        let input: String = (0..40)
+            .map(|i| {
+                format!("build {i}: error:{breaker}cannot find module named widgets in /home/user/project/src/components ({i})\n")
+            })
+            .collect();
+        let packed = check(&input, &options());
+        for alias in &packed.aliases {
+            assert!(!alias.value.contains(breaker), "{alias:?}");
+        }
+    }
+}
+
+#[test]
+fn unpack_stops_at_its_size_limit() {
+    use steno::pack::unpack_with_limit;
+    let bomb = format!(
+        "[steno:3 §]\n§1={}\n\n{}",
+        "A".repeat(10_000),
+        "§1".repeat(3_000)
+    );
+    assert!(matches!(
+        unpack_with_limit(&bomb, 1 << 20),
+        Err(UnpackError::TooLarge { limit }) if limit == 1 << 20
+    ));
+    assert_eq!(
+        unpack_with_limit(&bomb, 30_000_000).unwrap().len(),
+        30_000_000
+    );
+
+    let large = format!(
+        "[steno:3 §]\n§1={}\n\n{}",
+        "A".repeat(100_000),
+        "§1".repeat(1_000)
+    );
+    assert!(matches!(unpack(&large), Err(UnpackError::TooLarge { .. })));
+
+    // Text within the limit is not affected, and a limit equal to the size is enough.
+    let input = path_listing(50);
+    let packed = check(&input, &options());
+    assert_eq!(unpack_with_limit(&packed.text, input.len()).unwrap(), input);
+    assert!(unpack_with_limit(&packed.text, input.len() - 1).is_err());
+}
+
+#[test]
+fn unusual_shapes_are_handled_in_bounded_work() {
+    // Each of these took tens of seconds to minutes before the work was
+    // capped. They are kept small enough to finish quickly in a test build
+    // only if that cap holds.
+    let brackets = format!("{}a", "(".repeat(150_000));
+    let quotes = format!("{}a", "\"".repeat(150_000));
+    let closers = format!("a{}", ")".repeat(150_000));
+    let mut marks = String::new();
+    for i in 0..150_000usize {
+        marks.push(b"-=+*#~^%&|:;,.!?@$/"[(i * 7 + i / 19) % 19] as char);
+    }
+    let mut inside_words = String::new();
+    for i in 0..1500 {
+        for _ in 0..2 {
+            inside_words.push_str(&format!("a{i}.phrase number {i} of the listing.b{i}\n"));
+        }
+    }
+    inside_words.push_str(&"a\n".repeat(100_000));
+    let listing: String = (0..4000)
+        .flat_map(|i| {
+            (0..2).map(move |r| {
+                format!(
+                    "/srv/application/releases/build-{i:05}/public/assets/static/chunks/f{r}.js\n"
+                )
+            })
+        })
+        .collect();
+
+    for line in [brackets, quotes, closers, marks] {
+        check(&format!("{line}\n{line}\n"), &options());
+    }
+    check(&inside_words, &options());
+    check(&listing, &options());
+}
+
+#[test]
 fn an_alias_is_a_whole_unit_everywhere_it_is_used() {
     let mut input = String::new();
     for i in 0..40 {
@@ -277,6 +381,157 @@ fn hashes_versions_and_ids_stay_in_the_body() {
     }
 }
 
+/// Forty lines that differ only in a counter, so the rest of the line is the
+/// one thing worth an alias.
+fn repeated(line: impl Fn(usize) -> String) -> String {
+    (1..=40).map(|i| line(i) + "\n").collect()
+}
+
+#[test]
+fn short_hashes_version_ranges_and_grouped_numbers_stay_in_the_body() {
+    let cases = [
+        (
+            repeated(|i| {
+                format!("deploy web-{i}: checked out revision 3fa9c1e of origin/main, status ok")
+            }),
+            "3fa9c1e",
+        ),
+        (
+            repeated(|i| format!("job-{i}: build 7c2d9fa1b3 finished without errors on main")),
+            "7c2d9fa1b3",
+        ),
+        (
+            repeated(|i| format!("packages/app-{i}: requires lodash ~4.17.21 from registry")),
+            "4.17.21",
+        ),
+        (
+            repeated(|i| format!("app-{i} depends on typescript ^5.4.5 and eslint ^8.57.0 (dev)")),
+            "5.4.5",
+        ),
+        (
+            repeated(|i| format!("host-{i}: memory total 1,048,576 kB available for allocation")),
+            "048",
+        ),
+        (
+            repeated(|i| format!("host-{i}: page cache holds 1_048_576 entries after warm-up")),
+            "048",
+        ),
+    ];
+    for (input, kept) in cases {
+        let packed = check(&input, &options());
+        for alias in &packed.aliases {
+            assert!(!alias.value.contains(kept), "{alias:?}");
+        }
+    }
+}
+
+#[test]
+fn an_alias_never_ends_inside_a_time_a_date_or_a_grouped_number() {
+    let inputs = [
+        repeated(|i| {
+            format!(
+                "worker-{i}: nightly backup finished at 10:{:02}:02 without errors",
+                i + 10
+            )
+        }),
+        repeated(|i| format!("node-{i}: total memory available 1,0{:02},576 kB", i + 10)),
+        repeated(|i| {
+            format!(
+                "job-{i}: last successful run on 12/26/20{:02} by scheduler",
+                i + 10
+            )
+        }),
+        repeated(|i| {
+            format!(
+                "eth{i}: link is up, hardware address 52:54:00:ab:cd:{:02}",
+                i + 10
+            )
+        }),
+    ];
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    let join = |c: Option<char>| c.is_some_and(|c| matches!(c, ':' | ',' | '/'));
+    for input in inputs {
+        let packed = check(&input, &options());
+        for alias in &packed.aliases {
+            // Look at every place in the input where the value stands.
+            for (at, _) in input.match_indices(&alias.value) {
+                let mut before = input[..at].chars().rev();
+                let (b1, b2) = (before.next(), before.next());
+                let mut inside = alias.value.chars();
+                let (i1, i2) = (inside.next(), inside.next());
+                let mut after = input[at + alias.value.len()..].chars();
+                let (a1, a2) = (after.next(), after.next());
+                let last = alias.value.chars().next_back();
+                let cut = (digit(b2) && join(b1) && digit(i1))
+                    || (digit(b1) && join(i1) && digit(i2))
+                    || (digit(last) && join(a1) && digit(a2));
+                // Such a place must have been left alone, so the value still
+                // stands there in the packed text.
+                if cut {
+                    let line = input[..at].matches('\n').count();
+                    let packed_line = packed.text.lines().nth(packed.aliases.len() + 2 + line);
+                    assert!(
+                        packed_line.is_some_and(|l| l.contains(&alias.value)),
+                        "{alias:?} cut a number in line {line}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn twins_that_differ_in_several_numbers_do_not_both_get_an_alias() {
+    let mut input = String::new();
+    for i in 0..30 {
+        input.push_str(&format!(
+            "/var/data/shard1/replica1/segments/part_{i}.bin\n"
+        ));
+        input.push_str(&format!(
+            "/var/data/shard2/replica2/segments/part_{i}.bin\n"
+        ));
+    }
+    let packed = check(&input, &options());
+    let twins: Vec<_> = packed
+        .aliases
+        .iter()
+        .filter(|a| a.value.contains("shard"))
+        .collect();
+    assert!(twins.len() <= 1, "{:?}", packed.aliases);
+}
+
+#[test]
+fn a_byte_order_mark_in_front_of_packed_text_is_ignored() {
+    let input = path_listing(50);
+    let packed = check(&input, &with(|o| o.checksum = true));
+    assert!(packed.changed);
+    let saved_by_an_editor = format!("\u{feff}{}", packed.text);
+    assert_eq!(unpack(&saved_by_an_editor).unwrap(), input);
+}
+
+#[test]
+fn text_that_begins_with_a_mark_and_a_header_is_wrapped_too() {
+    let input = format!("\u{feff}{}", pack(&path_listing(50), &options()).text);
+    let packed = check(&input, &options());
+    assert!(packed.changed);
+    assert!(packed.text.starts_with("[steno:3 raw]"));
+    let counted = packed.tokens.expect("the wrapped form is counted");
+    assert!(counted.after > counted.before);
+}
+
+#[test]
+fn extreme_options_do_not_wrap_around() {
+    let input = path_listing(60);
+    for change in [
+        (|o: &mut PackOptions| o.min_alias_gain = usize::MAX) as fn(&mut PackOptions),
+        |o| o.min_saving_tokens = usize::MAX,
+        |o| o.min_saving_permille = usize::MAX,
+    ] {
+        let packed = check(&input, &with(change));
+        assert!(!packed.changed, "{:?}", packed.skipped);
+    }
+}
+
 #[test]
 fn near_twins_do_not_both_get_an_alias() {
     let mut input = String::new();
@@ -300,10 +555,7 @@ fn near_twins_do_not_both_get_an_alias() {
 #[test]
 fn the_checksum_detects_a_changed_body() {
     let input = path_listing(50);
-    let with_sum = PackOptions {
-        checksum: true,
-        ..options()
-    };
+    let with_sum = with(|o| o.checksum = true);
     let packed = check(&input, &with_sum);
     assert!(packed.text.starts_with("[steno:3 § sum="));
     let damaged = packed.text.replace("file_7.tsx", "file_8.tsx");
@@ -319,13 +571,7 @@ fn the_checksum_detects_a_changed_body() {
 #[test]
 fn numbering_can_continue_from_an_earlier_text() {
     let input = path_listing(50);
-    let packed = check(
-        &input,
-        &PackOptions {
-            first_alias: 41,
-            ..options()
-        },
-    );
+    let packed = check(&input, &with(|o| o.first_alias = 41));
     assert!(packed.changed);
     assert_eq!(packed.aliases[0].number, 41);
     assert!(packed
@@ -337,13 +583,7 @@ fn numbering_can_continue_from_an_earlier_text() {
 #[test]
 fn the_note_can_be_left_out() {
     let input = path_listing(50);
-    let packed = check(
-        &input,
-        &PackOptions {
-            note: false,
-            ..options()
-        },
-    );
+    let packed = check(&input, &with(|o| o.note = false));
     assert!(packed.text.starts_with("[steno:3 §]\n§1="));
 }
 
@@ -382,13 +622,7 @@ fn every_benchmark_text_restores_exactly_and_is_never_larger() {
                 continue;
             };
             for checksum in [false, true] {
-                let packed = check(
-                    &text,
-                    &PackOptions {
-                        checksum,
-                        ..options()
-                    },
-                );
+                let packed = check(&text, &with(|o| o.checksum = checksum));
                 assert!(O200k.count(&packed.text) <= O200k.count(&text), "{path:?}");
             }
             seen += 1;
@@ -541,17 +775,13 @@ fn random_text(rng: &mut Rng) -> String {
 
 #[test]
 fn generated_texts_always_restore_exactly_and_are_never_larger() {
-    let loose = PackOptions {
-        min_input_bytes: 0,
-        min_saving_tokens: 1,
-        min_saving_permille: 0,
-        min_alias_gain: 1,
-        ..options()
-    };
-    let with_sum = PackOptions {
-        checksum: true,
-        ..options()
-    };
+    let loose = with(|o| {
+        o.min_input_bytes = 0;
+        o.min_saving_tokens = 1;
+        o.min_saving_permille = 0;
+        o.min_alias_gain = 1;
+    });
+    let with_sum = with(|o| o.checksum = true);
     let mut packed_count = 0;
     // Unoptimized test builds are much slower, so they run fewer seeds.
     let seeds = if cfg!(debug_assertions) { 150 } else { 600 };
@@ -566,7 +796,7 @@ fn generated_texts_always_restore_exactly_and_are_never_larger() {
     }
     // The generator must really exercise the packing path, not only the skips.
     assert!(
-        packed_count > 300,
-        "only {packed_count} generated texts were packed"
+        packed_count * 2 > seeds as usize,
+        "only {packed_count} of {seeds} generated texts were packed"
     );
 }

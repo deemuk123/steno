@@ -17,8 +17,9 @@
 //!   number. A value never contains a line break.
 //! * One empty line ends the legend. Everything after it is the body.
 //! * In the body, the marker followed by a number stands for that legend value.
-//!   If the original text continues with a digit or a `;`, the encoder writes a
-//!   `;` after the number and the decoder drops it.
+//!   If the original text continues with a digit, a `;` or an `=`, the encoder
+//!   writes a `;` after the number and the decoder drops it. (The `=` case is
+//!   for the reader: without it, a body line could look like a legend line.)
 //!
 //! The marker is chosen per input: a character that occurs nowhere in the
 //! original, so the body needs no escaping. `[steno:3 raw]` is a header with
@@ -32,10 +33,21 @@ use std::fmt;
 /// Every packed text begins with this.
 pub const MAGIC: &str = "[steno:3 ";
 
-/// Marker characters in order of preference. All of them cost one token in
-/// front of a number in the tokenizers measured, and all are rare in code,
-/// logs and prose.
-pub const MARKERS: [char; 10] = ['§', '¶', '¿', '¡', '¦', '¤', '†', '‡', '¬', '※'];
+/// Marker characters in order of preference. Each costs one token in front of
+/// a number in `o200k_base`, and all are rare in code, logs and prose.
+pub const MARKERS: &[char] = &['§', '¶', '¿', '¡', '¦', '¤', '†', '‡', '¬', '※'];
+
+/// The most text [`unpack`] restores: 64 MiB. A packed file is small and its
+/// legend can make it grow without bound, so there has to be a ceiling.
+pub const UNPACK_LIMIT: usize = 64 << 20;
+
+/// A byte-order mark, which some Windows programs put in front of a text file.
+const BOM: char = '\u{feff}';
+
+/// True if [`unpack`] would read `text` as packed text.
+pub(crate) fn looks_packed(text: &str) -> bool {
+    text.strip_prefix(BOM).unwrap_or(text).starts_with(MAGIC)
+}
 
 const NOTE_PLAIN: &str = "below stands for the text listed after";
 const NOTE_TERMINATOR: &str = "A \";\" right after the number only ends the number.";
@@ -50,6 +62,7 @@ pub(crate) enum Seg<'a> {
 
 /// Why packed text could not be restored.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UnpackError {
     /// The first line is not a valid version 3 header.
     BadHeader(String),
@@ -61,6 +74,8 @@ pub enum UnpackError {
     DanglingMarker,
     /// The restored text does not match the checksum in the header.
     ChecksumMismatch { expected: String, found: String },
+    /// The restored text would be longer than the limit, in bytes.
+    TooLarge { limit: usize },
 }
 
 impl fmt::Display for UnpackError {
@@ -70,6 +85,7 @@ impl fmt::Display for UnpackError {
             UnpackError::BadLegend { line } => write!(f, "malformed legend on line {line}"),
             UnpackError::UnknownAlias(n) => write!(f, "the text uses alias {n}, which the legend does not define"),
             UnpackError::DanglingMarker => write!(f, "the text has a marker that is not followed by a number"),
+            UnpackError::TooLarge { limit } => write!(f, "the restored text would be larger than the limit of {limit} bytes"),
             UnpackError::ChecksumMismatch { expected, found } => write!(
                 f,
                 "the restored text does not match its checksum (header says {expected}, text gives {found}); the packed text was changed after it was written"
@@ -91,9 +107,12 @@ fn push_ref(out: &mut String, marker: char, number: usize) {
     out.push_str(&number.to_string());
 }
 
-/// Whether a reference must be closed with `;` when the body continues with `next`.
+/// Whether a reference must be closed with `;` when the body continues with
+/// `next`. A digit or a `;` would otherwise be read as part of the reference.
+/// An `=` would restore correctly, but `§1=x` in the body would look exactly
+/// like a legend line to a reader, so it is written `§1;=x`.
 fn needs_terminator(next: Option<char>) -> bool {
-    matches!(next, Some(c) if c.is_ascii_digit() || c == ';')
+    matches!(next, Some(c) if c.is_ascii_digit() || c == ';' || c == '=')
 }
 
 /// Appends one body line (without its line break). Returns true if any
@@ -251,11 +270,27 @@ fn parse_header(line: &str) -> Result<Header, UnpackError> {
 /// Restores the original text from packed text.
 ///
 /// Text that does not begin with a steno 3 header is returned as it is, because
-/// the packer leaves text alone when packing would not make it smaller.
+/// the packer leaves text alone when packing would not make it smaller. So
+/// packed text whose header line was cut off or damaged is also returned as it
+/// is; a caller that knows the text was packed can check for [`MAGIC`] first.
+///
+/// A byte-order mark in front of the header is ignored: it was put there by
+/// whatever saved the packed text.
+///
+/// Restores at most [`UNPACK_LIMIT`] bytes; see [`unpack_with_limit`].
 pub fn unpack(packed: &str) -> Result<Cow<'_, str>, UnpackError> {
-    if !packed.starts_with(MAGIC) {
+    unpack_with_limit(packed, UNPACK_LIMIT)
+}
+
+/// Like [`unpack`], but stops with [`UnpackError::TooLarge`] if the restored
+/// text would be longer than `limit` bytes. Use it with a small limit for
+/// packed text from someone you do not trust, or with a large one for text
+/// that was packed with a raised [`PackOptions::max_input_bytes`](crate::pack::PackOptions::max_input_bytes).
+pub fn unpack_with_limit(packed: &str, limit: usize) -> Result<Cow<'_, str>, UnpackError> {
+    if !looks_packed(packed) {
         return Ok(Cow::Borrowed(packed));
     }
+    let packed = packed.strip_prefix(BOM).unwrap_or(packed);
     let (header_line, mut rest) = packed
         .split_once('\n')
         .ok_or_else(|| bad("the header line does not end"))?;
@@ -287,8 +322,9 @@ pub fn unpack(packed: &str) -> Result<Cow<'_, str>, UnpackError> {
     }
 
     let restored: Cow<'_, str> = match header.marker {
+        Marker::Raw if rest.len() > limit => return Err(UnpackError::TooLarge { limit }),
         Marker::Raw => Cow::Borrowed(rest),
-        Marker::Char(marker) => Cow::Owned(expand(rest, marker, &legend)?),
+        Marker::Char(marker) => Cow::Owned(expand(rest, marker, &legend, limit)?),
     };
 
     if let Some(expected) = header.sum {
@@ -309,10 +345,19 @@ fn alias_number(digits: &str) -> Option<usize> {
     digits.parse().ok()
 }
 
-fn expand(body: &str, marker: char, legend: &[(usize, &str)]) -> Result<String, UnpackError> {
-    let mut out = String::with_capacity(body.len() * 2);
+fn expand(
+    body: &str,
+    marker: char,
+    legend: &[(usize, &str)],
+    limit: usize,
+) -> Result<String, UnpackError> {
+    let mut out = String::with_capacity(body.len().saturating_mul(2).min(limit));
+    let too_large = |out: &String, more: usize| out.len().saturating_add(more) > limit;
     let mut rest = body;
     while let Some(at) = rest.find(marker) {
+        if too_large(&out, at) {
+            return Err(UnpackError::TooLarge { limit });
+        }
         out.push_str(&rest[..at]);
         rest = &rest[at + marker.len_utf8()..];
         let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
@@ -327,11 +372,17 @@ fn expand(body: &str, marker: char, legend: &[(usize, &str)]) -> Result<String, 
             .binary_search_by_key(&number, |&(n, _)| n)
             .map(|at| legend[at].1)
             .map_err(|_| UnpackError::UnknownAlias(number))?;
+        if too_large(&out, value.len()) {
+            return Err(UnpackError::TooLarge { limit });
+        }
         out.push_str(value);
         rest = &rest[digits..];
         if let Some(after) = rest.strip_prefix(';') {
             rest = after;
         }
+    }
+    if too_large(&out, rest.len()) {
+        return Err(UnpackError::TooLarge { limit });
     }
     out.push_str(rest);
     Ok(out)
@@ -447,13 +498,14 @@ mod tests {
             vec![Seg::Ref(7), Seg::Text("/x")],
             vec![Seg::Ref(7), Seg::Text("9")],
             vec![Seg::Text("a "), Seg::Ref(8), Seg::Ref(7), Seg::Text(";")],
+            vec![Seg::Ref(8), Seg::Text("=1")],
             vec![],
         ];
         let packed = render('§', 7, &["/a/b", "k"], &lines, false, None);
         assert_eq!(
             packed,
-            "[steno:3 §]\n§7=/a/b\n§8=k\n\n§7/x\n§7;9\na §8§7;;\n"
+            "[steno:3 §]\n§7=/a/b\n§8=k\n\n§7/x\n§7;9\na §8§7;;\n§8;=1\n"
         );
-        assert_eq!(unpack(&packed).unwrap(), "/a/b/x\n/a/b9\na k/a/b;\n");
+        assert_eq!(unpack(&packed).unwrap(), "/a/b/x\n/a/b9\na k/a/b;\nk=1\n");
     }
 }
