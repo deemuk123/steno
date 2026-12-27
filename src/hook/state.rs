@@ -178,6 +178,8 @@ pub fn with_session<T>(
         .open(path.with_extension("lock"))
         .ok()?;
     lock(&lock_file)?;
+    // The date of the lock says when the session was last used.
+    let _ = lock_file.set_modified(SystemTime::now());
 
     let mut state = match std::fs::read_to_string(&path) {
         Ok(text) => serde_json::from_str::<SessionState>(&text).ok()?,
@@ -217,26 +219,36 @@ fn lock(file: &File) -> Option<()> {
     }
 }
 
-/// Removes the files of sessions nobody has used for a long time.
+/// Removes the files of sessions nobody has used for a long time. A session
+/// is as old as its lock file, whose date every call renews, and its files
+/// go only while nobody holds that lock.
 fn remove_old(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     let now = SystemTime::now();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let old = entry
-            .metadata()
+    let old = |path: &Path| {
+        path.metadata()
             .and_then(|m| m.modified())
             .ok()
             .and_then(|modified| now.duration_since(modified).ok())
-            .is_some_and(|age| age > KEEP_FOR);
-        let ours = path
-            .extension()
-            .is_some_and(|e| e == "json" || e == "lock" || e == "new");
-        if old && ours {
-            let _ = std::fs::remove_file(path);
+            .is_some_and(|age| age > KEEP_FOR)
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.extension().is_some_and(|e| e == "lock") || !old(&path) {
+            continue;
         }
+        let Ok(lock_file) = OpenOptions::new().write(true).open(&path) else {
+            continue;
+        };
+        if lock_file.try_lock().is_err() {
+            continue;
+        }
+        let _ = std::fs::remove_file(path.with_extension("json"));
+        let _ = std::fs::remove_file(path.with_extension("new"));
+        drop(lock_file);
+        let _ = std::fs::remove_file(&path);
     }
 }
 
@@ -365,6 +377,52 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("s.json")).unwrap(), before);
         std::fs::remove_dir(dir.join("s.new")).unwrap();
         assert_eq!(with_session(&dir, "s", |s| s.next_alias()), Some(2));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_is_as_old_as_its_last_use() {
+        let dir = temp_dir("old");
+        let long_ago = SystemTime::now() - KEEP_FOR - Duration::from_secs(3600);
+        let dated = |name: &str| {
+            OpenOptions::new()
+                .write(true)
+                .open(dir.join(name))
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+        };
+        for id in ["gone", "used", "held"] {
+            with_session(&dir, id, |s| s.remember('§', &[alias(1, "/a/b")])).unwrap();
+            dated(&format!("{id}.json"));
+        }
+        // Not ours to remove, however old.
+        std::fs::write(dir.join("notes.json"), "{}").unwrap();
+        dated("notes.json");
+        // Old state, but the session was used since: every call renews the
+        // date of its lock.
+        dated("gone.lock");
+        dated("held.lock");
+        let held = OpenOptions::new()
+            .write(true)
+            .open(dir.join("held.lock"))
+            .unwrap();
+        held.lock().unwrap();
+
+        // A session's first call clears out the old ones.
+        with_session(&dir, "new", |_| ()).unwrap();
+        assert!(!dir.join("gone.json").exists() && !dir.join("gone.lock").exists());
+        for kept in [
+            "used.json",
+            "used.lock",
+            "held.json",
+            "held.lock",
+            "notes.json",
+        ] {
+            assert!(dir.join(kept).exists(), "{kept}");
+        }
+        held.unlock().unwrap();
+        assert_eq!(with_session(&dir, "used", |s| s.next_alias()), Some(2));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
